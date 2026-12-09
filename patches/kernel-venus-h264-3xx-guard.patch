@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Experimental Linux 6.12.22 patch for drivers/media/platform/qcom/venus/venc.c
+#
+# In Linux 6.12, venc_set_properties() unconditionally sends
+# HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8 for H.264 encode sessions,
+# but pkt_session_set_property_4xx() only implements that property for
+# HFI_VERSION_4XX and HFI_VERSION_6XX. On MSM8996/APQ8096 (HFI_VERSION_3XX),
+# pkt_session_set_property_3xx() falls through and returns -EINVAL, causing
+# VIDIOC_REQBUFS to fail for all H.264 hardware encode sessions.
+#
+# NOTE: While this fixes H.264 session setup / VIDIOC_REQBUFS on APQ8096,
+# live 1080p NV12 hardware encoding via qcom-venus on SP8096 currently
+# triggers a TrustZone/SMMU reset on first frame. Kept here for reference
+# and future kernel/firmware debugging; One-KVM defaults to NEON libx264.
+--- a/drivers/media/platform/qcom/venus/venc.c
++++ b/drivers/media/platform/qcom/venus/venc.c
+@@ -724,15 +724,18 @@
+ 		if (ret)
+ 			return ret;
+ 
+-		ptype = HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8;
+-		h264_transform.enable_type = 0;
+-		if (ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH ||
+-		    ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH)
+-			h264_transform.enable_type = ctr->h264_8x8_transform;
++		if (inst->core->res->hfi_version == HFI_VERSION_4XX ||
++		    inst->core->res->hfi_version == HFI_VERSION_6XX) {
++			ptype = HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8;
++			h264_transform.enable_type = 0;
++			if (ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_HIGH ||
++			    ctr->profile.h264 == V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH)
++				h264_transform.enable_type = ctr->h264_8x8_transform;
+ 
+-		ret = hfi_session_set_property(inst, ptype, &h264_transform);
+-		if (ret)
+-			return ret;
++			ret = hfi_session_set_property(inst, ptype, &h264_transform);
++			if (ret)
++				return ret;
++		}
+ 
+ 	}
+ 

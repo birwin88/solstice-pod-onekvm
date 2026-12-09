@@ -1,0 +1,20 @@
+services:
+  kvmd:
+    image: silentwind0/kvmd:latest
+    container_name: kvmd
+    restart: unless-stopped
+    privileged: true
+    network_mode: host
+    environment:
+      - OTG=1
+      - VIDEONUM=0
+      - TZ=America/Chicago
+    volumes:
+      - /dev:/dev
+      - /sys/kernel/config:/sys/kernel/config
+      - /lib/modules:/lib/modules:ro
+      - kvmd-data:/etc/kvmd
+      - /opt/solstice-kvm/isos:/var/lib/kvmd/msd
+
+volumes:
+  kvmd-data:

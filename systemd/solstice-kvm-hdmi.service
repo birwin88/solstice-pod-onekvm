@@ -1,0 +1,13 @@
+[Unit]
+Description=Solstice Pod SP8096 HDMI-IN (TC358840 + qcom-camss) Auto-Config Watcher
+After=local-fs.target systemd-modules-load.service
+Before=docker.service
+
+[Service]
+Type=simple
+ExecStart=/opt/solstice-kvm/hdmi-watch.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# Never commit proprietary firmware, partition dumps, signing keys, or build artifacts
+*.img
+*.simg
+*.bin
+*.mbn
+*.mdt
+*.pk8
+*.pem
+*.ko
+*.dtb
+*.tar
+*.tar.gz
+*.gz
+*.zip
+ustreamer-venus
+build/
+work/
+.env

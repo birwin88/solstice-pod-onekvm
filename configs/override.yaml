@@ -65,6 +65,7 @@ kvmd:
             - "--h264-gop={h264_gop}"
             - "--h264-hwenc=disabled"
             - "--quality=50"
+            - "--workers=3"
             - "--slowdown"
 
 vnc:

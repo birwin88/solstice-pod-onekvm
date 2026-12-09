@@ -25,6 +25,8 @@ SOFTWARE.
 Note on patch files:
 - patches/ustreamer-uyvy-v4l2m2m.patch is a derivative patch against
   mofeng-git/ustreamer (PiKVM uStreamer) and is licensed under GPL-3.0-or-later.
+- patches/kvmd-mouse-coalesce.patch is a derivative patch against
+  kvmd (PiKVM / One-KVM) and is licensed under GPL-3.0-or-later.
 - patches/kernel-venus-h264-3xx-guard.patch is a derivative patch against
   the Linux kernel (drivers/media/platform/qcom/venus/venc.c) and is licensed
   under GPL-2.0-only.

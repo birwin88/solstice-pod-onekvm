@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Coalesce consecutive absolute MouseMoveEvent items in kvmd's OTG HID worker
+# (kvmd/plugins/hid/otg/device.py) so high-polling-rate mice (500-1000 Hz)
+# cannot build up a FIFO backlog in /dev/hidg1. Clicks, scrolls, clears, and
+# keyboard events flush the newest move first and are never dropped or reordered.
+--- a/kvmd/plugins/hid/otg/device.py
++++ b/kvmd/plugins/hid/otg/device.py
+@@ -37,6 +37,7 @@
+ from .... import usb
+ 
+ from .events import BaseEvent
++from .events import MouseMoveEvent
+ 
+ 
+ # =====
+@@ -108,11 +109,22 @@
+                         if not self.__is_udc_configured():
+                             self.__state_flags.update(online=False)
+                     else:
+-                        # Посылка свежих репортов важнее старого
+-                        for report in self._process_event(event):
+-                            retries = self.__write_retries
+-                            if self.__ensure_device():
+-                                if self.__write_report(report):
+-                                    retries = 0
++                        # Coalesce consecutive MouseMoveEvents to avoid USB HID queue backlog
++                        events_to_run = [event]
++                        if isinstance(event, MouseMoveEvent):
++                            while True:
++                                try:
++                                    nxt = self.__events_queue.get_nowait()
++                                except queue.Empty:
++                                    break
++                                if isinstance(nxt, MouseMoveEvent):
++                                    events_to_run[-1] = nxt
++                                else:
++                                    events_to_run.append(nxt)
++                                    break
++                        for ev in events_to_run:
++                            for report in self._process_event(ev):
++                                retries = self.__write_retries
++                                if self.__ensure_device():
++                                    if self.__write_report(report):
++                                        retries = 0
+                         continue
+ 
+                     # Повторение последнего репорта до победного или пока не кончатся попытки

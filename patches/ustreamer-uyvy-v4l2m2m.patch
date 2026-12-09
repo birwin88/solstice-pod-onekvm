@@ -1,8 +1,30 @@
 diff --git a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
-index 3e43a1a..d07ce88 100644
+index 3e43a1a..8d36b46 100644
 --- a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
 +++ b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
-@@ -246,9 +246,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -31,6 +31,7 @@
+ 
+ // CPU核心数检测相关头文件
+ #ifdef __linux__
++#include <sched.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -92,7 +93,12 @@ static int _get_cpu_core_count() {
+ 	int cpu_count = 1;
+ 	
+ #ifdef __linux__
+-	cpu_count = (int)sysconf(_SC_NPROCESSORS_ONLN);  // 获取在线 CPU 核心数
++	cpu_set_t mask;
++	if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
++		cpu_count = CPU_COUNT(&mask);
++	} else {
++		cpu_count = (int)sysconf(_SC_NPROCESSORS_ONLN);
++	}
+ 	if (cpu_count <= 0) {
+ 		cpu_count = 1;
+ 	}
+@@ -246,9 +252,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
      if (type == US_HWENC_VAAPI) {
          enc->ctx->pix_fmt = AV_PIX_FMT_VAAPI;
          sw_fmt = AV_PIX_FMT_NV12; // 软帧用于上传 VAAPI
@@ -17,7 +39,30 @@ index 3e43a1a..d07ce88 100644
      } else {
          enc->ctx->pix_fmt = AV_PIX_FMT_YUV420P;
          sw_fmt = AV_PIX_FMT_YUV420P;
-@@ -818,6 +821,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -306,7 +315,10 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+         av_dict_set(&opts, "threads", threads_str, 0);
+         av_dict_set(&opts, "sliced_threads", "1", 0);
+         av_dict_set(&opts, "thread_type", "slice", 0);
+-        av_dict_set(&opts, "slices", "8", 0); // 默认 8 片；较低端 SoC 提升明显
++        int slices_count = thread_count * 2;
++        char slices_str[8];
++        snprintf(slices_str, sizeof(slices_str), "%d", slices_count);
++        av_dict_set(&opts, "slices", slices_str, 0);
+ 
+         // 低延迟相关：
+         av_dict_set(&opts, "rc_lookahead", "0", 0);
+@@ -327,8 +339,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+         av_dict_set(&opts, "cabac", "0", 0);
+         av_dict_set(&opts, "deblock", "0:0", 0);
+ 
+-        US_LOG_INFO("HWENC: libx264 tuned: preset=%s threads=%d slices=8 zerolatency fastdecode",
+-                    use_preset, thread_count);
++        US_LOG_INFO("HWENC: libx264 tuned: preset=%s threads=%d slices=%d zerolatency fastdecode",
++                    use_preset, thread_count, slices_count);
+     } else if (type == US_HWENC_VAAPI) {
+ 		// VAAPI硬件编码器选项 - 使用CBR模式确保码率生效
+ 		av_dict_set(&opts, "rc_mode", "CBR", 0);               // 恒定码率模式
+@@ -818,6 +830,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
  	if (src->format != V4L2_PIX_FMT_RGB24 && 
  	    src->format != V4L2_PIX_FMT_BGR24 &&
  	    src->format != V4L2_PIX_FMT_YUYV && 
@@ -25,7 +70,7 @@ index 3e43a1a..d07ce88 100644
  	    src->format != V4L2_PIX_FMT_NV12 &&
  	    src->format != V4L2_PIX_FMT_NV16 &&
  	    src->format != V4L2_PIX_FMT_NV21 &&
-@@ -835,8 +839,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -835,8 +848,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
  	if (encoder->type == US_HWENC_VAAPI) {
  		output_format = AV_PIX_FMT_NV12;
  	}
@@ -36,7 +81,7 @@ index 3e43a1a..d07ce88 100644
  		output_format = AV_PIX_FMT_NV12;
  	}
  	
-@@ -846,6 +850,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -846,6 +859,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
          input_format = AV_PIX_FMT_BGR24;
      } else if (src->format == V4L2_PIX_FMT_YUYV) {
          input_format = AV_PIX_FMT_YUYV422;

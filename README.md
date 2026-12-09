@@ -14,9 +14,9 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 | **Front HDMI-IN (`TC358840` → `qcom-camss`)** | Verified | `1920×1080p60` UYVY capture with automatic EDID loading (`SP8096` 1080p60 EDID) |
 | **Hotplug & Resolution Auto-Config** | Verified | `solstice-kvm-hdmi.service` + signal-gated `ustreamer-wrapper.sh` prevent `qcom-camss`/CCI I²C lockups on cable unplug/replug and auto-heal CCI if needed |
 | **Front USB-C OTG (`7600000.usb`)** | Verified | High-Speed USB 2.0 Keyboard (`hid.usb0`) + Absolute Mouse (`hid.usb1`) + Virtual ISO Mass Storage (`mass_storage.usb0`) |
-| **Video Streaming (Direct H.264 / WebRTC / MJPEG)** | Verified | Patched `mofeng-git/ustreamer` accepting `V4L2_PIX_FMT_UYVY` with ARMv8 NEON `libx264` (`ultrafast`, `zerolatency`, 4 threads, 8 slices): **14–25 FPS @ 1080p (`5000 kbps`)** |
-| **Low-Latency Mouse/Keyboard** | Verified | `tune-priorities.sh` dedicates CPU core 0 (`nice -10`) to `kvmd/main`, `kvmd/hid-mouse`, and `kvmd/hid-keyboard` while fencing video encoding/streaming to cores 1–3 (`nice 5`/`10`) |
-| **1.25 GHz Kryo CPU OPP + 65 °C Thermal Guard** | Verified | Uses `Solstice-Pod-Linux`'s `experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` (`1,228.8 / 1,248.0 MHz`, sustained 62–68 °C under 1080p load) |
+| **Video Streaming (Direct H.264 / WebRTC / MJPEG)** | Verified | Patched `mofeng-git/ustreamer` accepting `V4L2_PIX_FMT_UYVY` with affinity-aware ARMv8 NEON `libx264` (`ultrafast`, `zerolatency`, `threads=3`, `slices=6`, `--workers=3`) @ `1080p` (`5000 kbps`) |
+| **Low-Latency Mouse/Keyboard** | Verified | `tune-priorities.sh` dedicates CPU core 0 (`nice -10`) + `dwc3` USB IRQ 71 to `kvmd/main`, `kvmd/hid-mouse`, and `kvmd/hid-keyboard` while fencing video encoding to cores 1–3 (`nice 5`/`10`), paired with `MouseMoveEvent` coalescing in `kvmd` |
+| **1.25 GHz Kryo CPU OPP + 75 °C Thermal Guard** | Verified | Uses `Solstice-Pod-Linux`'s `experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` (`1,228.8 / 1,248.0 MHz`) with `cpu0`–`cpu3` passive thermal trip tuned to `75 °C` (`75000`) so encoder cores don't prematurely throttle |
 
 ---
 
@@ -26,12 +26,13 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 | --- | --- | --- |
 | `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID, polls HDMI lock only when `ustreamer` is idle, reconfigures `qcom-camss` on resolution changes, and auto-recovers `i2c-qcom-cci` |
 | `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, and launches `ustreamer` at the exact locked resolution |
-| `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) to CPU core 0 (`nice -10`) and video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
+| `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) and `dwc3` IRQ to CPU core 0 (`nice -10`), and pins video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
 | `scripts/build-ustreamer.sh` | MIT | Reproducible Docker cross-compile script for ARM64 Debian 12 `ustreamer` with `UYVY` input support |
 | `systemd/solstice-kvm-hdmi.service` | MIT | Systemd unit for `hdmi-watch.sh` |
 | `configs/docker-compose.yml` | MIT | `One-KVM` (`silentwind0/kvmd:latest`) Docker Compose configuration |
-| `configs/override.yaml` | MIT | `One-KVM` configuration tuned for SP8096's 6-endpoint USB OTG controller and `FFMPEG-VIDEO` Direct H.264 |
-| `patches/ustreamer-uyvy-v4l2m2m.patch` | GPL-3.0-or-later | Adds `V4L2_PIX_FMT_UYVY` (`AV_PIX_FMT_UYVY422`) input and `v4l2m2m` `NV12` support to `mofeng-git/ustreamer` |
+| `configs/override.yaml` | MIT | `One-KVM` configuration tuned for SP8096's 6-endpoint USB OTG controller and `FFMPEG-VIDEO` Direct H.264 (`--workers=3`) |
+| `patches/ustreamer-uyvy-v4l2m2m.patch` | GPL-3.0-or-later | Adds `V4L2_PIX_FMT_UYVY` (`AV_PIX_FMT_UYVY422`) input, `sched_getaffinity()` core/slice sizing (`threads=3`, `slices=6`), and `v4l2m2m` `NV12` support to `mofeng-git/ustreamer` |
+| `patches/kvmd-mouse-coalesce.patch` | GPL-3.0-or-later | Coalesces consecutive `MouseMoveEvent` items in `kvmd/plugins/hid/otg/device.py` so high-polling-rate mice cannot queue-bloat `/dev/hidg1` |
 | `patches/kernel-venus-h264-3xx-guard.patch` | GPL-2.0-only | Experimental Linux 6.12 patch guarding `HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8` away from `HFI_VERSION_3XX` (`MSM8996`) — see [Known Hardware Caveats](#known-hardware-caveats) |
 
 ---
@@ -45,7 +46,7 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 3. **Storage Layout (16 GB eMMC):**
    The `system` rootfs partition is ~2.5 GiB, which is too small for Docker images + ISOs. Format the unused ~7 GiB `userdata` partition (`/dev/disk/by-partlabel/userdata`) as `ext4`, mount it at `/srv/data`, and symlink `/var/lib/docker`, `/var/lib/containerd`, and `/opt/solstice-kvm/isos` onto `/srv/data/`.
 4. **High-Polling-Rate Gaming Mice (500–1000 Hz):**
-   High-polling mice (e.g. Glorious Model O at 1000 Hz) can flood One-KVM's WebSocket → `/dev/hidg1` queue. Combining `scripts/tune-priorities.sh` (dedicated core 0 at `nice -10`) with One-KVM's **System → Mouse → Mouse rate** slider set to **`25–50 ms`** gives smooth, lag-free tracking.
+   High-polling mice (e.g. Glorious Model O at 1000 Hz) can flood One-KVM's WebSocket → `/dev/hidg1` FIFO queue. Combining `scripts/tune-priorities.sh` (dedicated core 0 at `nice -10` + `dwc3` IRQ pinning) with `patches/kvmd-mouse-coalesce.patch` (draining stale `MouseMoveEvent`s to the newest cursor position before writing to `/dev/hidg1`) and One-KVM's **System → Mouse → Mouse rate** slider gives smooth, lag-free tracking.
 
 ---
 
@@ -63,7 +64,7 @@ Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstic
   - `CONFIG_USB_CONFIGFS_MASS_STORAGE=y`
   - `CONFIG_USB_CONFIGFS_ACM=y`
 - Generate the 1080p60 EDID with `Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py` and place it at `/usr/local/share/sp8096-audio-test-edid.bin` on the Pod.
-- *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + 65 °C passive thermal cooling), sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`.
+- *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + passive thermal cooling), optionally raise `/thermal-zones/cpu{0..3}-thermal/trips/trip-point0` `temperature` to `75000` (`75 °C`) with `fdtput`, sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`.
 
 ### 3. Prepare Storage & Install Packages on the Pod
 ```bash
@@ -112,6 +113,12 @@ sudo install -m 0755 scripts/ustreamer-wrapper.sh "${KVMD_VOL}/ustreamer-wrapper
 sudo install -m 0755 ustreamer-venus "${KVMD_VOL}/ustreamer-venus"
 
 sudo docker start kvmd
+
+# Optional: apply mouse move coalescing inside the running kvmd container
+sudo docker cp patches/kvmd-mouse-coalesce.patch kvmd:/tmp/
+sudo docker exec kvmd patch -d / -p1 -i /tmp/kvmd-mouse-coalesce.patch
+sudo docker exec kvmd rm -f /tmp/kvmd-mouse-coalesce.patch
+sudo docker restart kvmd
 ```
 
 ### 6. Connect & Secure

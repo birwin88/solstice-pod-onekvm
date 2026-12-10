@@ -4,6 +4,7 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 
 > [!WARNING]
 > **Experimental Work in Progress — Stability & Brick Risk:**
+> - **USB-C 5V VBUS backfeed risk (hub/port safety):** When powered by PoE+, the `SP8096` front USB-C port can backfeed/source 5V VBUS (especially during boot, bootloader, or a lockup), which can trip overcurrent protection on or damage USB hubs and prevent clean PoE power cycles. **Strongly recommended:** use an inline **USB data-only / power-blocker adapter** on the KVM USB-C cable, and do not plug a PoE-powered Pod into an unisolated USB hub.
 > - **Not yet production-stable:** Sustained high-FPS Venus hardware H.264 encoding and the experimental `1.25 GHz` Kryo OPP clocks (without CPR3 voltage scaling) can cause hard lockups, crashes, or unexpected reboots. Expect rough edges and active churn.
 > - **Risk of bricking your device:** Flashing custom `boot` images or modifying partitions on an `SP8096` can leave the Pod unbootable if anything goes wrong. Use strictly at your own risk.
 > - **Mandatory precautions:** Always take a full factory partition backup with `Pod-Patcher` before flashing anything, never overwrite critical partitions (`persist`, `modem`, `bluetooth`, `aboot`, `abootbak`), and always RAM-test custom kernels first with `fastboot boot` before flashing `boot`.

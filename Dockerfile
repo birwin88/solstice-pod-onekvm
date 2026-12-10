@@ -36,7 +36,7 @@ RUN git clone --depth 1 https://github.com/mofeng-git/ustreamer.git /src/ustream
         WITH_FFMPEG=1 WITH_SETPROCTITLE=1 WITH_PDEATHSIG=1 WITH_PTHREAD_NP=1 \
         -j"$(nproc)" ustreamer.bin
 
-FROM --platform=linux/arm64 silentwind0/kvmd:latest
+FROM --platform=$TARGETPLATFORM silentwind0/kvmd:latest
 
 ARG DEBIAN_FRONTEND=noninteractive
 COPY patches/kvmd-mouse-coalesce.patch /tmp/kvmd-mouse-coalesce.patch

@@ -6,7 +6,7 @@
 # keyboard events flush the newest move first and are never dropped or reordered.
 --- a/kvmd/plugins/hid/otg/device.py
 +++ b/kvmd/plugins/hid/otg/device.py
-@@ -37,6 +37,7 @@
+@@ -38,6 +38,7 @@
  from .... import usb
  
  from .events import BaseEvent
@@ -14,7 +14,7 @@
  
  
  # =====
-@@ -108,11 +109,22 @@
+@@ -105,12 +106,25 @@
                          if not self.__is_udc_configured():
                              self.__state_flags.update(online=False)
                      else:

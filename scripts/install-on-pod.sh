@@ -46,7 +46,26 @@ log() {
 log "1/6 Installing required host packages..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq v4l-utils i2c-tools docker.io docker-compose-v2 >/dev/null
+apt-get install -y -qq v4l-utils i2c-tools curl ca-certificates >/dev/null
+
+if ! command -v docker >/dev/null 2>&1; then
+    log "Installing Docker Engine + Compose plugin..."
+    curl -fsSL https://get.docker.com | sh
+fi
+
+COMPOSE_CMD=()
+if docker compose version >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE_CMD=(docker-compose)
+else
+    apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || apt-get install -y -qq docker-compose >/dev/null
+    if docker compose version >/dev/null 2>&1; then
+        COMPOSE_CMD=(docker compose)
+    else
+        COMPOSE_CMD=(docker-compose)
+    fi
+fi
 
 if [ "$SKIP_STORAGE" -eq 0 ] && [ -e /dev/disk/by-partlabel/userdata ]; then
     log "2/6 Configuring /srv/data storage on userdata partition..."
@@ -121,8 +140,8 @@ if [ ! -s /usr/local/share/sp8096-audio-test-edid.bin ]; then
 fi
 
 log "6/6 Pulling and starting One-KVM container..."
-docker compose -f /opt/solstice-kvm/docker-compose.yml pull
-docker compose -f /opt/solstice-kvm/docker-compose.yml up -d
+"${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml pull
+"${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml up -d
 
 echo ""
 log "Done! Open https://$(hostname -I | awk '{print $1}'):4430 (default user/pass: admin/admin)."

@@ -79,11 +79,12 @@ Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstic
 ### 3. One-Command Pod Install (`scripts/install-on-pod.sh`)
 On the Pod (via SSH), clone this repo and run the idempotent installer:
 ```bash
+sudo apt-get update && sudo apt-get install -y git
 git clone https://github.com/birwin88/solstice-pod-onekvm.git
 cd solstice-pod-onekvm
 sudo ./scripts/install-on-pod.sh
 ```
-This automatically installs host packages (`v4l-utils`, `i2c-tools`, `docker.io`, `docker-compose-v2`), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
+This automatically installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
 
 *(Re-run with `sudo ./scripts/install-on-pod.sh --force-config` if you want to overwrite an existing `/opt/solstice-kvm/override.yaml`.)*
 

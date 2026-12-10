@@ -49,7 +49,7 @@ kvmd:
             default: 5000
 
         cmd:
-            - "/etc/kvmd/ustreamer-wrapper.sh"
+            - "/usr/local/bin/ustreamer-wrapper.sh"
             - "--device=/dev/video0"
             - "--format=uyvy"
             - "--encoder=FFMPEG-VIDEO"

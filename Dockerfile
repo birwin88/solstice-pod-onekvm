@@ -1,0 +1,50 @@
+# Multi-stage Dockerfile producing the SP8096-ready One-KVM image:
+# - Cross-compiles mofeng-git/ustreamer with patches/ustreamer-uyvy-v4l2m2m.patch
+# - Applies patches/kvmd-mouse-coalesce.patch to silentwind0/kvmd:latest
+# - Bundles /usr/local/bin/ustreamer-venus and /usr/local/bin/ustreamer-wrapper.sh
+
+FROM --platform=$BUILDPLATFORM debian:bookworm AS ustreamer-builder
+
+ARG DEBIAN_FRONTEND=noninteractive
+RUN dpkg --add-architecture arm64 \
+    && apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends \
+        ca-certificates \
+        git \
+        make \
+        pkg-config \
+        gcc-aarch64-linux-gnu \
+        libc6-dev-arm64-cross \
+        libevent-dev:arm64 \
+        libjpeg62-turbo-dev:arm64 \
+        libbsd-dev:arm64 \
+        libx264-dev:arm64 \
+        libavcodec-dev:arm64 \
+        libavformat-dev:arm64 \
+        libavutil-dev:arm64 \
+        libswscale-dev:arm64 \
+        libavfilter-dev:arm64 \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY patches/ustreamer-uyvy-v4l2m2m.patch /tmp/ustreamer-uyvy-v4l2m2m.patch
+RUN git clone --depth 1 https://github.com/mofeng-git/ustreamer.git /src/ustreamer \
+    && git -C /src/ustreamer apply /tmp/ustreamer-uyvy-v4l2m2m.patch \
+    && make -C /src/ustreamer/src \
+        CC=aarch64-linux-gnu-gcc \
+        PKG_CONFIG=aarch64-linux-gnu-pkg-config \
+        WITH_FFMPEG=1 WITH_SETPROCTITLE=1 WITH_PDEATHSIG=1 WITH_PTHREAD_NP=1 \
+        -j"$(nproc)" ustreamer.bin
+
+FROM --platform=linux/arm64 silentwind0/kvmd:latest
+
+ARG DEBIAN_FRONTEND=noninteractive
+COPY patches/kvmd-mouse-coalesce.patch /tmp/kvmd-mouse-coalesce.patch
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends patch \
+    && patch -d / -p1 -i /tmp/kvmd-mouse-coalesce.patch \
+    && rm -f /tmp/kvmd-mouse-coalesce.patch \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ustreamer-builder --chmod=0755 /src/ustreamer/src/ustreamer.bin /usr/local/bin/ustreamer-venus
+COPY --chmod=0755 scripts/ustreamer-wrapper.sh /usr/local/bin/ustreamer-wrapper.sh

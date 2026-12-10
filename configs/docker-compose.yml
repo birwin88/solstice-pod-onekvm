@@ -1,6 +1,6 @@
 services:
   kvmd:
-    image: silentwind0/kvmd:latest
+    image: ghcr.io/birwin88/solstice-pod-onekvm:latest
     container_name: kvmd
     restart: unless-stopped
     privileged: true
@@ -14,7 +14,9 @@ services:
       - /sys/kernel/config:/sys/kernel/config
       - /lib/modules:/lib/modules:ro
       - kvmd-data:/etc/kvmd
+      - /opt/solstice-kvm/override.yaml:/etc/kvmd/override.yaml
       - /opt/solstice-kvm/isos:/var/lib/kvmd/msd
+      - /run/solstice-kvm:/run/solstice-kvm
 
 volumes:
   kvmd-data:

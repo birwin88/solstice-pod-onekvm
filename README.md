@@ -24,12 +24,15 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 
 | Path | License | Purpose |
 | --- | --- | --- |
+| `Dockerfile` | MIT | Multi-stage image build: cross-compiles patched `ustreamer-venus` + patches `silentwind0/kvmd:latest` (`kvmd-mouse-coalesce.patch`) |
+| `.github/workflows/build-release.yml` | MIT | GitHub Actions workflow publishing `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`linux/arm64`) |
+| `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (packages, `/srv/data` storage, systemd service, `override.yaml`, Docker Compose) |
 | `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID, polls HDMI lock only when `ustreamer` is idle, reconfigures `qcom-camss` on resolution changes, and auto-recovers `i2c-qcom-cci` |
-| `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, and launches `ustreamer` at the exact locked resolution |
+| `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, and launches `ustreamer-venus` at the exact locked resolution |
 | `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) and `dwc3` IRQ to CPU core 0 (`nice -10`), and pins video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
-| `scripts/build-ustreamer.sh` | MIT | Reproducible Docker cross-compile script for ARM64 Debian 12 `ustreamer` with `UYVY` input support |
+| `scripts/build-ustreamer.sh` | MIT | Optional local Docker cross-compile script for ARM64 Debian 12 `ustreamer` (if building outside CI) |
 | `systemd/solstice-kvm-hdmi.service` | MIT | Systemd unit for `hdmi-watch.sh` |
-| `configs/docker-compose.yml` | MIT | `One-KVM` (`silentwind0/kvmd:latest`) Docker Compose configuration |
+| `configs/docker-compose.yml` | MIT | `One-KVM` (`ghcr.io/birwin88/solstice-pod-onekvm:latest`) Docker Compose configuration |
 | `configs/override.yaml` | MIT | `One-KVM` configuration tuned for SP8096's 6-endpoint USB OTG controller and `FFMPEG-VIDEO` `--h264-hwenc=v4l2m2m` (`45 FPS` target, `--workers=3`) |
 | `patches/ustreamer-uyvy-v4l2m2m.patch` | GPL-3.0-or-later | Adds direct V4L2 M2M Qualcomm Venus H.264 encoding (`NV12` 32-row aligned, `S_SELECTION` crop, inline SPS/PPS + `FORCE_KEY_FRAME`), ARM64 NEON `UYVY→NV12` / `YUYV→NV12` conversion, and `sched_getaffinity()` `libx264` fallback to `mofeng-git/ustreamer` |
 | `patches/kvmd-mouse-coalesce.patch` | GPL-3.0-or-later | Coalesces consecutive `MouseMoveEvent` items in `kvmd/plugins/hid/otg/device.py` so high-polling-rate mice cannot queue-bloat `/dev/hidg1` |
@@ -73,62 +76,25 @@ Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstic
   sudo systemctl disable --now sp8096-cpufreq-cap.service
   ```
 
-### 3. Prepare Storage & Install Packages on the Pod
+### 3. One-Command Pod Install (`scripts/install-on-pod.sh`)
+On the Pod (via SSH), clone this repo and run the idempotent installer:
 ```bash
-sudo apt-get update && sudo apt-get install -y v4l-utils i2c-tools docker.io docker-compose-v2
-
-# Format unused ~7 GiB userdata partition for Docker + ISO storage
-sudo mkfs.ext4 -L POD_DATA /dev/disk/by-partlabel/userdata
-sudo mkdir -p /srv/data
-echo 'LABEL=POD_DATA /srv/data ext4 defaults,noatime 0 2' | sudo tee -a /etc/fstab
-sudo mount -a
-
-sudo systemctl stop docker containerd
-sudo mkdir -p /srv/data/docker /srv/data/containerd /srv/data/isos
-sudo rm -rf /var/lib/docker /var/lib/containerd
-sudo ln -s /srv/data/docker /var/lib/docker
-sudo ln -s /srv/data/containerd /var/lib/containerd
-sudo mkdir -p /opt/solstice-kvm
-sudo ln -s /srv/data/isos /opt/solstice-kvm/isos
-sudo systemctl start containerd docker
+git clone https://github.com/birwin88/solstice-pod-onekvm.git
+cd solstice-pod-onekvm
+sudo ./scripts/install-on-pod.sh
 ```
+This automatically installs host packages (`v4l-utils`, `i2c-tools`, `docker.io`, `docker-compose-v2`), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
 
-### 4. Cross-Compile Patched `ustreamer` (on your x86_64 Linux host)
+*(Re-run with `sudo ./scripts/install-on-pod.sh --force-config` if you want to overwrite an existing `/opt/solstice-kvm/override.yaml`.)*
+
+### 4. *(Optional)* Manual Local Cross-Compile
+If you prefer building `ustreamer-venus` locally on an `x86_64` Linux host instead of using the prebuilt GHCR image:
 ```bash
 ./scripts/build-ustreamer.sh
 ```
-This clones `mofeng-git/ustreamer`, applies `patches/ustreamer-uyvy-v4l2m2m.patch`, and builds the ARM64 binary `./ustreamer-venus`.
+This clones `mofeng-git/ustreamer`, applies `patches/ustreamer-uyvy-v4l2m2m.patch`, and outputs `./ustreamer-venus` (`docker build -t solstice-pod-onekvm .` also builds the full derived image locally).
 
-### 5. Deploy Scripts, Service, and One-KVM on the Pod
-```bash
-# Copy scripts, systemd unit, and configs to the Pod
-sudo install -m 0755 scripts/hdmi-watch.sh /opt/solstice-kvm/hdmi-watch.sh
-sudo install -m 0755 scripts/tune-priorities.sh /opt/solstice-kvm/tune-priorities.sh
-sudo install -m 0644 configs/docker-compose.yml /opt/solstice-kvm/docker-compose.yml
-sudo install -m 0644 systemd/solstice-kvm-hdmi.service /etc/systemd/system/solstice-kvm-hdmi.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now solstice-kvm-hdmi
-
-# Start One-KVM once to initialize the kvmd-data volume
-cd /opt/solstice-kvm && sudo docker compose up -d
-sleep 5 && sudo docker stop kvmd
-
-# Install override.yaml, ustreamer-wrapper.sh, and patched ustreamer-venus into the volume
-KVMD_VOL="/srv/data/docker/volumes/solstice-kvm_kvmd-data/_data"
-sudo install -m 0644 configs/override.yaml "${KVMD_VOL}/override.yaml"
-sudo install -m 0755 scripts/ustreamer-wrapper.sh "${KVMD_VOL}/ustreamer-wrapper.sh"
-sudo install -m 0755 ustreamer-venus "${KVMD_VOL}/ustreamer-venus"
-
-sudo docker start kvmd
-
-# Optional: apply mouse move coalescing inside the running kvmd container
-sudo docker cp patches/kvmd-mouse-coalesce.patch kvmd:/tmp/
-sudo docker exec kvmd patch -d / -p1 -i /tmp/kvmd-mouse-coalesce.patch
-sudo docker exec kvmd rm -f /tmp/kvmd-mouse-coalesce.patch
-sudo docker restart kvmd
-```
-
-### 6. Connect & Secure
+### 5. Connect & Secure
 1. Plug the target PC's HDMI output into the Pod's **front `HDMI-IN`** port (use a quality HDMI cable with intact DDC pins) and a USB-C data cable from the Pod's **front USB-C** port to the target PC.
 2. Open **`https://<pod-ip>:4430`** (default One-KVM login: `admin` / `admin`), switch **System → Video** to **`Direct H.264`**, and set **System → Mouse → Mouse rate** to `25–50 ms` if using a high-polling mouse.
 3. **Change the default SSH (`pod`) and One-KVM (`admin`) passwords immediately.**

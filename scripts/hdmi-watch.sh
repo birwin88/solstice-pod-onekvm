@@ -3,7 +3,7 @@
 set -u
 
 EDID_FILE="/usr/local/share/sp8096-audio-test-edid.bin"
-READY_FILE="/srv/data/docker/volumes/solstice-kvm_kvmd-data/_data/.hdmi-ready"
+READY_FILE="/run/solstice-kvm/.hdmi-ready"
 MEDIA_DEV="/dev/media0"
 VIDEO_DEV="/dev/video0"
 
@@ -68,6 +68,7 @@ configure_pipeline() {
     media-ctl -d "$MEDIA_DEV" -V "\"msm_ispif0\":0[fmt:UYVY8_1X16/${w}x${h} field:none]"
     media-ctl -d "$MEDIA_DEV" -V "\"msm_vfe0_rdi0\":0[fmt:UYVY8_1X16/${w}x${h} field:none]"
     v4l2-ctl -d "$VIDEO_DEV" --set-fmt-video="width=${w},height=${h},pixelformat=UYVY" >/dev/null 2>&1
+    mkdir -p "$(dirname "$READY_FILE")"
     printf '%sx%s\n' "$w" "$h" > "${READY_FILE}.tmp"
     chmod 0666 "${READY_FILE}.tmp"
     mv -f "${READY_FILE}.tmp" "$READY_FILE"

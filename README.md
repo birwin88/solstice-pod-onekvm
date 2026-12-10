@@ -2,6 +2,12 @@
 
 Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qualcomm Snapdragon 820 `APQ8096`, 4 GB RAM, 16 GB eMMC, PoE+ Gigabit Ethernet, front **HDMI-IN**, front **USB-C OTG**) into a self-contained **PoE+ 1080p IP-KVM** running **[One-KVM](https://github.com/mofeng-git/One-KVM)** on Mainline Linux `6.12.22`.
 
+> [!WARNING]
+> **Experimental Work in Progress — Stability & Brick Risk:**
+> - **Not yet production-stable:** Sustained high-FPS Venus hardware H.264 encoding and the experimental `1.25 GHz` Kryo OPP clocks (without CPR3 voltage scaling) can cause hard lockups, crashes, or unexpected reboots. Expect rough edges and active churn.
+> - **Risk of bricking your device:** Flashing custom `boot` images or modifying partitions on an `SP8096` can leave the Pod unbootable if anything goes wrong. Use strictly at your own risk.
+> - **Mandatory precautions:** Always take a full factory partition backup with `Pod-Patcher` before flashing anything, never overwrite critical partitions (`persist`, `modem`, `bluetooth`, `aboot`, `abootbak`), and always RAM-test custom kernels first with `fastboot boot` before flashing `boot`.
+
 > **Redistributability & Blobs Notice:** This repository contains **only** original configuration files, helper scripts, documentation, and small source patches. It contains **zero** proprietary Qualcomm/Mersive firmware blobs, partition dumps, signing keys, or prebuilt OS images.
 
 ---

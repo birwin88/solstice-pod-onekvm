@@ -71,10 +71,7 @@ Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstic
   - `CONFIG_USB_CONFIGFS_ACM=y`
 - Apply `patches/kernel-venus-h264-3xx-guard.patch` (for `qcom-venus` hardware H.264 on `MSM8996`) and `patches/dts-usb2-gadget-lpm-disable.patch` (for `~1 ms` USB HID without LPM `Sleep` stalls) before building the kernel & DTB.
 - Generate the 1080p60 EDID with `Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py` and place it at `/usr/local/share/sp8096-audio-test-edid.bin` on the Pod.
-- *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + passive thermal cooling), optionally raise `/thermal-zones/cpu{0..3}-thermal/trips/trip-point0` `temperature` to `75000` (`75 °C`) with `fdtput`, sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`. Then disable `Solstice-Pod-Linux`'s default `729.6 MHz` boot cap service so it doesn't clock the Pod back down after boot:
-  ```bash
-  sudo systemctl disable --now sp8096-cpufreq-cap.service
-  ```
+- *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + passive thermal cooling), optionally raise `/thermal-zones/cpu{0..3}-thermal/trips/trip-point0` `temperature` to `75000` (`75 °C`) with `fdtput`, sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`. (`install-on-pod.sh` automatically disables `sp8096-cpufreq-cap.service` in Step 3 so `1.25 GHz` clocks persist across reboots.)
 
 ### 3. One-Command Pod Install (`scripts/install-on-pod.sh`)
 On the Pod (via SSH), clone this repo and run the idempotent installer:
@@ -85,6 +82,8 @@ cd solstice-pod-onekvm
 sudo ./scripts/install-on-pod.sh
 ```
 This automatically installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
+
+> **Releases & Pinned Tags:** Prebuilt `ustreamer-venus` binaries (`+ SHA256SUMS.txt`) are attached to **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** using `YYYYMMDD-HHMM` (CST) tags, and each release publishes a matching GHCR tag (e.g., `ghcr.io/birwin88/solstice-pod-onekvm:20261209-2015`) if you prefer pinning a specific build instead of `:latest`.
 
 *(Re-run with `sudo ./scripts/install-on-pod.sh --force-config` if you want to overwrite an existing `/opt/solstice-kvm/override.yaml`.)*
 

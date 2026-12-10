@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Disable USB 2.01 Link Power Management (LPM) in gadget mode on APQ8096 dwc3
+# (usb2_dwc3 @ 7600000). Without this property, Linux exposes bcdUSB=0x0201
+# and enables DWC3_DCFG_LPM_CAP, causing the USB link to enter link_state=Sleep
+# after milliseconds of idle and stall HID keyboard/mouse reports for ~1s
+# (resulting in dropped keystrokes and stuck key repeats).
+--- a/arch/arm64/boot/dts/qcom/apq8096-mersive-sp8096.dts
++++ b/arch/arm64/boot/dts/qcom/apq8096-mersive-sp8096.dts
+@@ -239,6 +239,7 @@
+ &usb2_dwc3 {
+ 	/delete-property/ extcon;
+ 	dr_mode = "peripheral";
+ 	maximum-speed = "high-speed";
++	snps,usb2-gadget-lpm-disable;
+ };
+ 
+ &usb3 {

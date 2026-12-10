@@ -7,8 +7,10 @@
 #    (hid.usb1) + USB Mass Storage (mass_storage.usb0) to bind cleanly.
 # 2. streamer.cmd uses /etc/kvmd/ustreamer-wrapper.sh (signal-gated wrapper)
 #    and our patched ustreamer binary supporting V4L2_PIX_FMT_UYVY from qcom-camss.
-# 3. --encoder=FFMPEG-VIDEO + --h264-hwenc=disabled uses ARMv8 NEON libx264
-#    (ultrafast, zerolatency, 4 threads, 8 slices) for Direct H.264 / WebRTC H.264.
+# 3. --encoder=FFMPEG-VIDEO + --h264-hwenc=v4l2m2m uses Qualcomm Venus hardware H.264
+#    (/dev/video6) with ARM64 NEON UYVY->NV12 conversion for Direct H.264 / WebRTC H.264,
+#    automatically falling back to ARMv8 NEON libx264 if Venus is unavailable.
+# 4. kvmd.hid.*.select_timeout: 0.5 avoids premature HID write timeouts.
 
 kvmd:
     auth:
@@ -19,6 +21,10 @@ kvmd:
 
     hid:
         type: otg
+        keyboard:
+            select_timeout: 0.5
+        mouse:
+            select_timeout: 0.5
         mouse_alt:
             device: ""
 
@@ -36,8 +42,8 @@ kvmd:
         forever: true
 
         desired_fps:
-            default: 30
-            max: 60
+            default: 45
+            max: 45
 
         h264_bitrate:
             default: 5000
@@ -63,7 +69,7 @@ kvmd:
             - "--jpeg-sink-mode=0660"
             - "--h264-bitrate={h264_bitrate}"
             - "--h264-gop={h264_gop}"
-            - "--h264-hwenc=disabled"
+            - "--h264-hwenc=v4l2m2m"
             - "--quality=50"
             - "--workers=3"
             - "--slowdown"

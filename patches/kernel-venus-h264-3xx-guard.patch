@@ -1,18 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Experimental Linux 6.12.22 patch for drivers/media/platform/qcom/venus/venc.c
+# Linux 6.12.22 patch for drivers/media/platform/qcom/venus/venc.c
 #
-# In Linux 6.12, venc_set_properties() unconditionally sends
-# HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8 for H.264 encode sessions,
-# but pkt_session_set_property_4xx() only implements that property for
-# HFI_VERSION_4XX and HFI_VERSION_6XX. On MSM8996/APQ8096 (HFI_VERSION_3XX),
-# pkt_session_set_property_3xx() falls through and returns -EINVAL, causing
-# VIDIOC_REQBUFS to fail for all H.264 hardware encode sessions.
+# 1. In Linux 6.12, venc_set_properties() unconditionally sends
+#    HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8 for H.264 encode sessions,
+#    but pkt_session_set_property_4xx() only implements that property for
+#    HFI_VERSION_4XX and HFI_VERSION_6XX. On MSM8996/APQ8096 (HFI_VERSION_3XX),
+#    pkt_session_set_property_3xx() falls through and returns -EINVAL, causing
+#    VIDIOC_REQBUFS to fail for all H.264 hardware encode sessions.
 #
-# NOTE: While this fixes H.264 session setup / VIDIOC_REQBUFS on APQ8096,
-# live 1080p NV12 hardware encoding via qcom-venus on SP8096 currently
-# triggers a TrustZone/SMMU reset on first frame. Kept here for reference
-# and future kernel/firmware debugging; One-KVM defaults to NEON libx264.
+# 2. Set idrp.idr_period = 1 so every GOP I-frame is a true IDR frame,
+#    matching V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME (SPS/PPS
+#    prepended on every keyframe for WebRTC / MSE streaming).
 --- a/drivers/media/platform/qcom/venus/venc.c
 +++ b/drivers/media/platform/qcom/venus/venc.c
 @@ -724,15 +724,18 @@
@@ -42,3 +41,12 @@
  
  	}
  
+@@ -743,7 +746,7 @@
+ 		 * n > 1 - every n-th I-frame will be IDR frame
+ 		 */
+ 		ptype = HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD;
+-		idrp.idr_period = 0;
++		idrp.idr_period = 1;
+ 		ret = hfi_session_set_property(inst, ptype, &idrp);
+ 		if (ret)
+ 			return ret;

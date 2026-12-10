@@ -1,8 +1,25 @@
 diff --git a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
-index 3e43a1a..8d36b46 100644
+index 3e43a1a..0aad792 100644
 --- a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
 +++ b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
-@@ -31,6 +31,7 @@
+@@ -1,9 +1,16 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#include <fcntl.h>
++#include <poll.h>
+ #include <time.h>
+ #include <errno.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <linux/videodev2.h>
++#if defined(__aarch64__) || defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ #ifdef WITH_FFMPEG
+ #include <libavcodec/avcodec.h>
+@@ -31,6 +38,7 @@
  
  // CPU核心数检测相关头文件
  #ifdef __linux__
@@ -10,7 +27,7 @@ index 3e43a1a..8d36b46 100644
  #include <unistd.h>
  #endif
  
-@@ -92,7 +93,12 @@ static int _get_cpu_core_count() {
+@@ -92,7 +100,12 @@ static int _get_cpu_core_count() {
  	int cpu_count = 1;
  	
  #ifdef __linux__
@@ -24,7 +41,599 @@ index 3e43a1a..8d36b46 100644
  	if (cpu_count <= 0) {
  		cpu_count = 1;
  	}
-@@ -246,9 +252,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -182,6 +195,565 @@ const char* us_ffmpeg_hwenc_get_codec_name(us_hwenc_type_e type) {
+ 
+ // （无实现）
+ 
++// --- Direct V4L2 M2M (Qualcomm Venus) hardware H.264 encoder & NEON YUV->NV12 ---
++
++static int _v4l2_xioctl(int fd, unsigned long req, void *arg) {
++	int r;
++	do {
++		r = ioctl(fd, req, arg);
++	} while (r == -1 && errno == EINTR);
++	return r;
++}
++
++static int _v4l2_set_ctrl(int fd, uint32_t id, int32_t val) {
++	struct v4l2_control c = { .id = id, .value = val };
++	return _v4l2_xioctl(fd, VIDIOC_S_CTRL, &c);
++}
++
++static bool _v4l2_queue_supports_fmt(int fd, uint32_t buf_type, uint32_t pixfmt) {
++	struct v4l2_fmtdesc desc = {0};
++	desc.type = buf_type;
++	while (_v4l2_xioctl(fd, VIDIOC_ENUM_FMT, &desc) == 0) {
++		if (desc.pixelformat == pixfmt) {
++			return true;
++		}
++		desc.index++;
++	}
++	return false;
++}
++
++static int _v4l2_find_venus_encoder(char *out_path, size_t path_sz) {
++	for (int i = 0; i < 64; i++) {
++		char path[32];
++		snprintf(path, sizeof(path), "/dev/video%d", i);
++		int fd = open(path, O_RDWR | O_NONBLOCK);
++		if (fd < 0) {
++			continue;
++		}
++		struct v4l2_capability cap = {0};
++		if (_v4l2_xioctl(fd, VIDIOC_QUERYCAP, &cap) == 0) {
++			uint32_t caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS) ? cap.device_caps : cap.capabilities;
++			if ((caps & V4L2_CAP_VIDEO_M2M_MPLANE) &&
++			    strstr((const char *)cap.driver, "venus") != NULL &&
++			    _v4l2_queue_supports_fmt(fd, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE, V4L2_PIX_FMT_NV12) &&
++			    _v4l2_queue_supports_fmt(fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, V4L2_PIX_FMT_H264)) {
++				if (out_path && path_sz > 0) {
++					strncpy(out_path, path, path_sz - 1);
++					out_path[path_sz - 1] = '\0';
++				}
++				return fd;
++			}
++		}
++		close(fd);
++	}
++	return -1;
++}
++
++static void _uyvy_to_nv12(const uint8_t * restrict src, uint src_stride,
++                          uint8_t * restrict dst_y, uint8_t * restrict dst_uv,
++                          uint dst_stride, uint w, uint h) {
++	for (uint y = 0; y < h; y += 2) {
++		const uint8_t *s0 = src + (size_t)y * src_stride;
++		const uint8_t *s1 = (y + 1 < h) ? (s0 + src_stride) : s0;
++		uint8_t *dy0 = dst_y + (size_t)y * dst_stride;
++		uint8_t *dy1 = (y + 1 < h) ? (dy0 + dst_stride) : NULL;
++		uint8_t *duv = dst_uv + (size_t)(y >> 1) * dst_stride;
++		uint x = 0;
++#if defined(__aarch64__) || defined(__ARM_NEON)
++		if (dy1 != NULL) {
++			for (; x + 32 <= w; x += 32) {
++				uint8x16x4_t v0 = vld4q_u8(s0 + (size_t)x * 2);
++				uint8x16x4_t v1 = vld4q_u8(s1 + (size_t)x * 2);
++				uint8x16x2_t y0_pair = { .val = { v0.val[1], v0.val[3] } };
++				uint8x16x2_t y1_pair = { .val = { v1.val[1], v1.val[3] } };
++				vst2q_u8(dy0 + x, y0_pair);
++				vst2q_u8(dy1 + x, y1_pair);
++				uint8x16_t u_avg = vrhaddq_u8(v0.val[0], v1.val[0]);
++				uint8x16_t v_avg = vrhaddq_u8(v0.val[2], v1.val[2]);
++				uint8x16x2_t uv_pair = { .val = { u_avg, v_avg } };
++				vst2q_u8(duv + x, uv_pair);
++			}
++		}
++#endif
++		for (; x + 2 <= w; x += 2) {
++			const uint8_t *p0 = s0 + (size_t)x * 2;
++			const uint8_t *p1 = s1 + (size_t)x * 2;
++			dy0[x] = p0[1];
++			dy0[x + 1] = p0[3];
++			if (dy1) {
++				dy1[x] = p1[1];
++				dy1[x + 1] = p1[3];
++			}
++			duv[x] = (uint8_t)(((uint)p0[0] + (uint)p1[0] + 1U) >> 1);
++			duv[x + 1] = (uint8_t)(((uint)p0[2] + (uint)p1[2] + 1U) >> 1);
++		}
++	}
++}
++
++static void _yuyv_to_nv12(const uint8_t * restrict src, uint src_stride,
++                          uint8_t * restrict dst_y, uint8_t * restrict dst_uv,
++                          uint dst_stride, uint w, uint h) {
++	for (uint y = 0; y < h; y += 2) {
++		const uint8_t *s0 = src + (size_t)y * src_stride;
++		const uint8_t *s1 = (y + 1 < h) ? (s0 + src_stride) : s0;
++		uint8_t *dy0 = dst_y + (size_t)y * dst_stride;
++		uint8_t *dy1 = (y + 1 < h) ? (dy0 + dst_stride) : NULL;
++		uint8_t *duv = dst_uv + (size_t)(y >> 1) * dst_stride;
++		uint x = 0;
++#if defined(__aarch64__) || defined(__ARM_NEON)
++		if (dy1 != NULL) {
++			for (; x + 32 <= w; x += 32) {
++				uint8x16x4_t v0 = vld4q_u8(s0 + (size_t)x * 2);
++				uint8x16x4_t v1 = vld4q_u8(s1 + (size_t)x * 2);
++				uint8x16x2_t y0_pair = { .val = { v0.val[0], v0.val[2] } };
++				uint8x16x2_t y1_pair = { .val = { v1.val[0], v1.val[2] } };
++				vst2q_u8(dy0 + x, y0_pair);
++				vst2q_u8(dy1 + x, y1_pair);
++				uint8x16_t u_avg = vrhaddq_u8(v0.val[1], v1.val[1]);
++				uint8x16_t v_avg = vrhaddq_u8(v0.val[3], v1.val[3]);
++				uint8x16x2_t uv_pair = { .val = { u_avg, v_avg } };
++				vst2q_u8(duv + x, uv_pair);
++			}
++		}
++#endif
++		for (; x + 2 <= w; x += 2) {
++			const uint8_t *p0 = s0 + (size_t)x * 2;
++			const uint8_t *p1 = s1 + (size_t)x * 2;
++			dy0[x] = p0[0];
++			dy0[x + 1] = p0[2];
++			if (dy1) {
++				dy1[x] = p1[0];
++				dy1[x + 1] = p1[2];
++			}
++			duv[x] = (uint8_t)(((uint)p0[1] + (uint)p1[1] + 1U) >> 1);
++			duv[x + 1] = (uint8_t)(((uint)p0[3] + (uint)p1[3] + 1U) >> 1);
++		}
++	}
++}
++
++static void _nv12_copy(const uint8_t * restrict src, uint src_stride,
++                       uint8_t * restrict dst_y, uint8_t * restrict dst_uv,
++                       uint dst_stride, uint w, uint h) {
++	const uint8_t *src_uv = src + (size_t)h * src_stride;
++	for (uint y = 0; y < h; y++) {
++		memcpy(dst_y + (size_t)y * dst_stride, src + (size_t)y * src_stride, w);
++	}
++	for (uint y = 0; y < h / 2; y++) {
++		memcpy(dst_uv + (size_t)y * dst_stride, src_uv + (size_t)y * src_stride, w);
++	}
++}
++
++static inline uint8_t _clamp_u8(int v) {
++	return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
++}
++
++static void _rgb24_to_nv12(const uint8_t * restrict src, uint src_stride,
++                           uint8_t * restrict dst_y, uint8_t * restrict dst_uv,
++                           uint dst_stride, uint w, uint h, bool is_bgr) {
++	const int r_off = is_bgr ? 2 : 0;
++	const int g_off = 1;
++	const int b_off = is_bgr ? 0 : 2;
++	for (uint y = 0; y < h; y += 2) {
++		const uint8_t *s0 = src + (size_t)y * src_stride;
++		const uint8_t *s1 = (y + 1 < h) ? (s0 + src_stride) : s0;
++		uint8_t *dy0 = dst_y + (size_t)y * dst_stride;
++		uint8_t *dy1 = (y + 1 < h) ? (dy0 + dst_stride) : NULL;
++		uint8_t *duv = dst_uv + (size_t)(y >> 1) * dst_stride;
++		for (uint x = 0; x + 1 < w; x += 2) {
++			const uint8_t *p00 = s0 + (size_t)x * 3;
++			const uint8_t *p01 = p00 + 3;
++			const uint8_t *p10 = s1 + (size_t)x * 3;
++			const uint8_t *p11 = p10 + 3;
++			dy0[x]     = _clamp_u8(((66 * p00[r_off] + 129 * p00[g_off] + 25 * p00[b_off] + 128) >> 8) + 16);
++			dy0[x + 1] = _clamp_u8(((66 * p01[r_off] + 129 * p01[g_off] + 25 * p01[b_off] + 128) >> 8) + 16);
++			if (dy1) {
++				dy1[x]     = _clamp_u8(((66 * p10[r_off] + 129 * p10[g_off] + 25 * p10[b_off] + 128) >> 8) + 16);
++				dy1[x + 1] = _clamp_u8(((66 * p11[r_off] + 129 * p11[g_off] + 25 * p11[b_off] + 128) >> 8) + 16);
++			}
++			int r_avg = ((int)p00[r_off] + p01[r_off] + p10[r_off] + p11[r_off] + 2) >> 2;
++			int g_avg = ((int)p00[g_off] + p01[g_off] + p10[g_off] + p11[g_off] + 2) >> 2;
++			int b_avg = ((int)p00[b_off] + p01[b_off] + p10[b_off] + p11[b_off] + 2) >> 2;
++			duv[x]     = _clamp_u8(((-38 * r_avg - 74 * g_avg + 112 * b_avg + 128) >> 8) + 128);
++			duv[x + 1] = _clamp_u8(((112 * r_avg - 94 * g_avg - 18 * b_avg + 128) >> 8) + 128);
++		}
++	}
++}
++
++static void _v4l2_direct_destroy(us_ffmpeg_hwenc_s *encoder) {
++	if (encoder->v4l2_fd >= 0) {
++		enum v4l2_buf_type t_out = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++		enum v4l2_buf_type t_cap = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++		_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_STREAMOFF, &t_out);
++		_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_STREAMOFF, &t_cap);
++	}
++	for (uint i = 0; i < US_V4L2_M2M_MAX_BUFS; i++) {
++		if (encoder->v4l2_obufs[i].start && encoder->v4l2_obufs[i].start != MAP_FAILED) {
++			munmap(encoder->v4l2_obufs[i].start, encoder->v4l2_obufs[i].length);
++			encoder->v4l2_obufs[i].start = NULL;
++		}
++		if (encoder->v4l2_cbufs[i].start && encoder->v4l2_cbufs[i].start != MAP_FAILED) {
++			munmap(encoder->v4l2_cbufs[i].start, encoder->v4l2_cbufs[i].length);
++			encoder->v4l2_cbufs[i].start = NULL;
++		}
++		encoder->v4l2_obuf_queued[i] = false;
++	}
++	if (encoder->v4l2_fd >= 0) {
++		close(encoder->v4l2_fd);
++		encoder->v4l2_fd = -1;
++	}
++	encoder->v4l2_direct = false;
++}
++
++static us_hwenc_error_e _v4l2_direct_create(us_ffmpeg_hwenc_s *enc) {
++	int fd = _v4l2_find_venus_encoder(enc->device_path, sizeof(enc->device_path));
++	if (fd < 0) {
++		US_LOG_ERROR("HWENC: No Qualcomm Venus H.264 M2M encoder found under /dev/video*");
++		return US_HWENC_ERROR_DEVICE_NOT_FOUND;
++	}
++	enc->v4l2_fd = fd;
++
++	struct v4l2_format fmt_out = {0};
++	fmt_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	fmt_out.fmt.pix_mp.width = (uint32_t)enc->width;
++	fmt_out.fmt.pix_mp.height = (uint32_t)enc->height;
++	fmt_out.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
++	fmt_out.fmt.pix_mp.field = V4L2_FIELD_NONE;
++	fmt_out.fmt.pix_mp.num_planes = 1;
++	if (_v4l2_xioctl(fd, VIDIOC_S_FMT, &fmt_out) < 0 ||
++	    fmt_out.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_NV12) {
++		US_LOG_ERROR("HWENC: V4L2 S_FMT OUTPUT (NV12 %dx%d) failed: %s",
++		             enc->width, enc->height, strerror(errno));
++		return US_HWENC_ERROR_ENCODER_INIT;
++	}
++
++	enc->v4l2_stride = fmt_out.fmt.pix_mp.plane_fmt[0].bytesperline;
++	if (enc->v4l2_stride < (uint)enc->width) {
++		enc->v4l2_stride = (uint)enc->width;
++	}
++	enc->v4l2_aligned_h = fmt_out.fmt.pix_mp.height;
++	if (enc->v4l2_aligned_h < (uint)enc->height) {
++		enc->v4l2_aligned_h = (uint)enc->height;
++	}
++	enc->v4l2_payload_sz = fmt_out.fmt.pix_mp.plane_fmt[0].sizeimage;
++
++	struct v4l2_format fmt_cap = {0};
++	fmt_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	fmt_cap.fmt.pix_mp.width = (uint32_t)enc->width;
++	fmt_cap.fmt.pix_mp.height = (uint32_t)enc->height;
++	fmt_cap.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_H264;
++	fmt_cap.fmt.pix_mp.field = V4L2_FIELD_NONE;
++	fmt_cap.fmt.pix_mp.num_planes = 1;
++	fmt_cap.fmt.pix_mp.plane_fmt[0].sizeimage = 2 * 1024 * 1024;
++	if (_v4l2_xioctl(fd, VIDIOC_S_FMT, &fmt_cap) < 0 ||
++	    fmt_cap.fmt.pix_mp.pixelformat != V4L2_PIX_FMT_H264) {
++		US_LOG_ERROR("HWENC: V4L2 S_FMT CAPTURE (H264 %dx%d) failed: %s",
++		             enc->width, enc->height, strerror(errno));
++		return US_HWENC_ERROR_ENCODER_INIT;
++	}
++
++	struct v4l2_selection sel = {0};
++	sel.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++	sel.target = V4L2_SEL_TGT_CROP;
++	sel.r.left = 0;
++	sel.r.top = 0;
++	sel.r.width = (uint32_t)enc->width;
++	sel.r.height = (uint32_t)enc->height;
++	if (_v4l2_xioctl(fd, VIDIOC_S_SELECTION, &sel) < 0) {
++		US_LOG_DEBUG("HWENC: VIDIOC_S_SELECTION crop %dx%d skipped (%s)",
++		             enc->width, enc->height, strerror(errno));
++	}
++
++	struct v4l2_streamparm parm = {0};
++	parm.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	parm.parm.output.timeperframe.numerator = 1;
++	parm.parm.output.timeperframe.denominator = 60;
++	_v4l2_xioctl(fd, VIDIOC_S_PARM, &parm);
++
++	// Critical for qcom-venus: prepend SPS/PPS onto every IDR frame
++	if (_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_HEADER_MODE,
++	                   V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME) < 0) {
++		US_LOG_ERROR("HWENC: Failed to set V4L2_CID_MPEG_VIDEO_HEADER_MODE=JOINED: %s", strerror(errno));
++		return US_HWENC_ERROR_ENCODER_INIT;
++	}
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 1);
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_BITRATE, (int32_t)(enc->bitrate_kbps * 1000U));
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_BITRATE_PEAK, (int32_t)(enc->bitrate_kbps * 2000U));
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_GOP_SIZE, (int32_t)(enc->gop_size ? enc->gop_size : 30U));
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_H264_PROFILE, V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE);
++	_v4l2_set_ctrl(fd, V4L2_CID_MPEG_VIDEO_H264_LEVEL, V4L2_MPEG_VIDEO_H264_LEVEL_4_2);
++
++	struct v4l2_requestbuffers req_out = {0};
++	req_out.count = US_V4L2_M2M_MAX_BUFS;
++	req_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	req_out.memory = V4L2_MEMORY_MMAP;
++	if (_v4l2_xioctl(fd, VIDIOC_REQBUFS, &req_out) < 0 || req_out.count == 0) {
++		US_LOG_ERROR("HWENC: V4L2 REQBUFS OUTPUT failed: %s", strerror(errno));
++		return US_HWENC_ERROR_MEMORY;
++	}
++	enc->v4l2_obuf_cnt = req_out.count < US_V4L2_M2M_MAX_BUFS ? req_out.count : US_V4L2_M2M_MAX_BUFS;
++
++	uint32_t y_bytes = enc->v4l2_stride * enc->v4l2_aligned_h;
++	for (uint i = 0; i < enc->v4l2_obuf_cnt; i++) {
++		struct v4l2_buffer b = {0};
++		struct v4l2_plane pl = {0};
++		b.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++		b.memory = V4L2_MEMORY_MMAP;
++		b.index = i;
++		b.length = 1;
++		b.m.planes = &pl;
++		if (_v4l2_xioctl(fd, VIDIOC_QUERYBUF, &b) < 0) {
++			US_LOG_ERROR("HWENC: V4L2 QUERYBUF OUTPUT %u failed: %s", i, strerror(errno));
++			return US_HWENC_ERROR_MEMORY;
++		}
++		void *p = mmap(NULL, pl.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pl.m.mem_offset);
++		if (p == MAP_FAILED) {
++			US_LOG_ERROR("HWENC: V4L2 mmap OUTPUT %u failed: %s", i, strerror(errno));
++			return US_HWENC_ERROR_MEMORY;
++		}
++		enc->v4l2_obufs[i].start = p;
++		enc->v4l2_obufs[i].length = pl.length;
++		// Pre-fill NV12 buffers (especially padding rows height..aligned_h-1) with limited-range black
++		if (y_bytes <= pl.length) {
++			memset(p, 16, y_bytes);
++			memset((uint8_t *)p + y_bytes, 128, pl.length - y_bytes);
++		} else {
++			memset(p, 128, pl.length);
++		}
++	}
++
++	struct v4l2_requestbuffers req_cap = {0};
++	req_cap.count = US_V4L2_M2M_MAX_BUFS;
++	req_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	req_cap.memory = V4L2_MEMORY_MMAP;
++	if (_v4l2_xioctl(fd, VIDIOC_REQBUFS, &req_cap) < 0 || req_cap.count == 0) {
++		US_LOG_ERROR("HWENC: V4L2 REQBUFS CAPTURE failed: %s", strerror(errno));
++		return US_HWENC_ERROR_MEMORY;
++	}
++	enc->v4l2_cbuf_cnt = req_cap.count < US_V4L2_M2M_MAX_BUFS ? req_cap.count : US_V4L2_M2M_MAX_BUFS;
++
++	for (uint i = 0; i < enc->v4l2_cbuf_cnt; i++) {
++		struct v4l2_buffer b = {0};
++		struct v4l2_plane pl = {0};
++		b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++		b.memory = V4L2_MEMORY_MMAP;
++		b.index = i;
++		b.length = 1;
++		b.m.planes = &pl;
++		if (_v4l2_xioctl(fd, VIDIOC_QUERYBUF, &b) < 0) {
++			US_LOG_ERROR("HWENC: V4L2 QUERYBUF CAPTURE %u failed: %s", i, strerror(errno));
++			return US_HWENC_ERROR_MEMORY;
++		}
++		void *p = mmap(NULL, pl.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, pl.m.mem_offset);
++		if (p == MAP_FAILED) {
++			US_LOG_ERROR("HWENC: V4L2 mmap CAPTURE %u failed: %s", i, strerror(errno));
++			return US_HWENC_ERROR_MEMORY;
++		}
++		enc->v4l2_cbufs[i].start = p;
++		enc->v4l2_cbufs[i].length = pl.length;
++		memset(&pl, 0, sizeof(pl));
++		if (_v4l2_xioctl(fd, VIDIOC_QBUF, &b) < 0) {
++			US_LOG_ERROR("HWENC: V4L2 QBUF CAPTURE %u failed: %s", i, strerror(errno));
++			return US_HWENC_ERROR_ENCODER_INIT;
++		}
++	}
++
++	enum v4l2_buf_type t_out = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	enum v4l2_buf_type t_cap = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	if (_v4l2_xioctl(fd, VIDIOC_STREAMON, &t_out) < 0 ||
++	    _v4l2_xioctl(fd, VIDIOC_STREAMON, &t_cap) < 0) {
++		US_LOG_ERROR("HWENC: V4L2 STREAMON failed: %s", strerror(errno));
++		return US_HWENC_ERROR_ENCODER_INIT;
++	}
++
++	enc->v4l2_direct = true;
++	enc->initialized = true;
++	US_LOG_INFO("HWENC: Direct V4L2 M2M encoder created successfully (qcom-venus @ %s, %dx%d aligned %ux%u @ %u kbps, gop %u)",
++	            enc->device_path, enc->width, enc->height, enc->v4l2_stride, enc->v4l2_aligned_h,
++	            enc->bitrate_kbps, enc->gop_size);
++	return US_HWENC_OK;
++}
++
++static us_hwenc_error_e _v4l2_direct_compress(us_ffmpeg_hwenc_s *encoder,
++                                              const us_frame_s *src,
++                                              us_frame_s *dest,
++                                              bool force_key,
++                                              uint64_t start_time) {
++	// Drain any already-completed OUTPUT buffers first
++	for (;;) {
++		struct v4l2_buffer dq_out = {0};
++		struct v4l2_plane pl_dq = {0};
++		dq_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++		dq_out.memory = V4L2_MEMORY_MMAP;
++		dq_out.length = 1;
++		dq_out.m.planes = &pl_dq;
++		if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_DQBUF, &dq_out) == 0) {
++			if (dq_out.index < US_V4L2_M2M_MAX_BUFS) {
++				encoder->v4l2_obuf_queued[dq_out.index] = false;
++			}
++		} else {
++			break;
++		}
++	}
++
++	int idx = -1;
++	for (uint i = 0; i < encoder->v4l2_obuf_cnt; i++) {
++		if (!encoder->v4l2_obuf_queued[i]) {
++			idx = (int)i;
++			break;
++		}
++	}
++	if (idx < 0) {
++		struct pollfd pfd_out = { .fd = encoder->v4l2_fd, .events = POLLOUT };
++		if (poll(&pfd_out, 1, 200) > 0) {
++			struct v4l2_buffer dq_out = {0};
++			struct v4l2_plane pl_dq = {0};
++			dq_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++			dq_out.memory = V4L2_MEMORY_MMAP;
++			dq_out.length = 1;
++			dq_out.m.planes = &pl_dq;
++			if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_DQBUF, &dq_out) == 0 &&
++			    dq_out.index < US_V4L2_M2M_MAX_BUFS) {
++				encoder->v4l2_obuf_queued[dq_out.index] = false;
++				idx = (int)dq_out.index;
++			}
++		}
++		if (idx < 0) {
++			encoder->stats.encode_errors++;
++			pthread_mutex_unlock(&encoder->mutex);
++			US_LOG_ERROR("HWENC: V4L2 M2M no free OUTPUT buffer");
++			return US_HWENC_ERROR_ENCODE;
++		}
++	}
++
++	uint cw = (src->width < (uint)encoder->width) ? src->width : (uint)encoder->width;
++	uint ch = (src->height < (uint)encoder->height) ? src->height : (uint)encoder->height;
++	uint8_t *obuf = (uint8_t *)encoder->v4l2_obufs[idx].start;
++	uint8_t *dst_y = obuf;
++	uint8_t *dst_uv = obuf + (size_t)encoder->v4l2_stride * encoder->v4l2_aligned_h;
++
++	if (src->format == V4L2_PIX_FMT_UYVY) {
++		uint src_stride = src->stride ? src->stride : (src->width * 2U);
++		_uyvy_to_nv12(src->data, src_stride, dst_y, dst_uv, encoder->v4l2_stride, cw, ch);
++	} else if (src->format == V4L2_PIX_FMT_YUYV) {
++		uint src_stride = src->stride ? src->stride : (src->width * 2U);
++		_yuyv_to_nv12(src->data, src_stride, dst_y, dst_uv, encoder->v4l2_stride, cw, ch);
++	} else if (src->format == V4L2_PIX_FMT_NV12) {
++		uint src_stride = src->stride ? src->stride : src->width;
++		_nv12_copy(src->data, src_stride, dst_y, dst_uv, encoder->v4l2_stride, cw, ch);
++	} else if (src->format == V4L2_PIX_FMT_RGB24 || src->format == V4L2_PIX_FMT_BGR24) {
++		uint src_stride = src->stride ? src->stride : (src->width * 3U);
++		_rgb24_to_nv12(src->data, src_stride, dst_y, dst_uv, encoder->v4l2_stride, cw, ch,
++		               src->format == V4L2_PIX_FMT_BGR24);
++	} else {
++		pthread_mutex_unlock(&encoder->mutex);
++		US_LOG_ERROR("HWENC: Direct V4L2 M2M unsupported input format: %u", src->format);
++		return US_HWENC_ERROR_FORMAT_UNSUPPORTED;
++	}
++
++	if (force_key) {
++		_v4l2_set_ctrl(encoder->v4l2_fd, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0);
++	}
++
++	struct v4l2_buffer b_out = {0};
++	struct v4l2_plane pl_out = {0};
++	b_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++	b_out.memory = V4L2_MEMORY_MMAP;
++	b_out.index = (uint32_t)idx;
++	b_out.length = 1;
++	b_out.m.planes = &pl_out;
++	pl_out.bytesused = encoder->v4l2_payload_sz;
++	b_out.timestamp.tv_sec = (time_t)(encoder->v4l2_ts_idx / 60U);
++	b_out.timestamp.tv_usec = (suseconds_t)((encoder->v4l2_ts_idx % 60U) * 16666U);
++	encoder->v4l2_ts_idx++;
++
++	if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_QBUF, &b_out) < 0) {
++		encoder->stats.encode_errors++;
++		pthread_mutex_unlock(&encoder->mutex);
++		US_LOG_ERROR("HWENC: V4L2 QBUF OUTPUT failed: %s", strerror(errno));
++		return US_HWENC_ERROR_ENCODE;
++	}
++	encoder->v4l2_obuf_queued[idx] = true;
++
++	struct pollfd pfd_cap = { .fd = encoder->v4l2_fd, .events = POLLIN };
++	int pr = poll(&pfd_cap, 1, 500);
++	if (pr <= 0 || !(pfd_cap.revents & POLLIN)) {
++		encoder->stats.encode_errors++;
++		pthread_mutex_unlock(&encoder->mutex);
++		US_LOG_ERROR("HWENC: V4L2 M2M CAPTURE poll timeout/error (pr=%d, errno=%d)", pr, errno);
++		return US_HWENC_ERROR_ENCODE;
++	}
++
++	struct v4l2_buffer b_cap = {0};
++	struct v4l2_plane pl_cap = {0};
++	b_cap.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++	b_cap.memory = V4L2_MEMORY_MMAP;
++	b_cap.length = 1;
++	b_cap.m.planes = &pl_cap;
++	if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_DQBUF, &b_cap) < 0) {
++		encoder->stats.encode_errors++;
++		pthread_mutex_unlock(&encoder->mutex);
++		US_LOG_ERROR("HWENC: V4L2 DQBUF CAPTURE failed: %s", strerror(errno));
++		return US_HWENC_ERROR_ENCODE;
++	}
++
++	uint32_t pkt_size = pl_cap.bytesused;
++	if (pkt_size > 0) {
++		if (dest->allocated < (size_t)pkt_size) {
++			uint8_t *new_data = realloc(dest->data, pkt_size);
++			if (!new_data) {
++				memset(&pl_cap, 0, sizeof(pl_cap));
++				_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_QBUF, &b_cap);
++				pthread_mutex_unlock(&encoder->mutex);
++				return US_HWENC_ERROR_MEMORY;
++			}
++			dest->data = new_data;
++			dest->allocated = pkt_size;
++		}
++		memcpy(dest->data, encoder->v4l2_cbufs[b_cap.index].start, pkt_size);
++		dest->used = pkt_size;
++		dest->format = V4L2_PIX_FMT_H264;
++		dest->width = (uint)encoder->width;
++		dest->height = (uint)encoder->height;
++		dest->key = (b_cap.flags & V4L2_BUF_FLAG_KEYFRAME) ? 1 : 0;
++
++		encoder->stats.frames_encoded++;
++		encoder->stats.bytes_output += pkt_size;
++		uint64_t end_time = us_get_now_monotonic_u64();
++		double encode_time_ms = (end_time - start_time) / 1000.0;
++		encoder->stats.total_encode_time_ms += encode_time_ms;
++		encoder->stats.avg_encode_time_ms = encoder->stats.total_encode_time_ms / encoder->stats.frames_encoded;
++		encoder->consecutive_errors = 0;
++
++		US_LOG_DEBUG("HWENC: V4L2 M2M encoded frame %lu, size: %u bytes, key: %u, time: %.2fms",
++		             encoder->stats.frames_encoded, pkt_size, dest->key, encode_time_ms);
++	}
++
++	memset(&pl_cap, 0, sizeof(pl_cap));
++	if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_QBUF, &b_cap) < 0) {
++		US_LOG_ERROR("HWENC: V4L2 re-QBUF CAPTURE failed: %s", strerror(errno));
++	}
++
++	// Reclaim completed OUTPUT buffers so next call finds one free immediately
++	for (;;) {
++		struct v4l2_buffer dq_out = {0};
++		struct v4l2_plane pl_dq = {0};
++		dq_out.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
++		dq_out.memory = V4L2_MEMORY_MMAP;
++		dq_out.length = 1;
++		dq_out.m.planes = &pl_dq;
++		if (_v4l2_xioctl(encoder->v4l2_fd, VIDIOC_DQBUF, &dq_out) == 0) {
++			if (dq_out.index < US_V4L2_M2M_MAX_BUFS) {
++				encoder->v4l2_obuf_queued[dq_out.index] = false;
++			}
++		} else {
++			break;
++		}
++	}
++
++	pthread_mutex_unlock(&encoder->mutex);
++	return (pkt_size > 0) ? US_HWENC_OK : US_HWENC_ERROR_ENCODE;
++}
++
+ // 创建编码器的核心实现
+ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+                                        us_hwenc_type_e type,
+@@ -200,6 +772,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+ 		US_LOG_ERROR("HWENC: Failed to allocate encoder structure");
+ 		return US_HWENC_ERROR_MEMORY;
+ 	}
++	enc->v4l2_fd = -1;
+ 
+ 	// 初始化互斥锁
+ 	if (pthread_mutex_init(&enc->mutex, NULL) != 0) {
+@@ -217,6 +790,17 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+ 	enc->gop_size = gop_size;
+ 	strncpy(enc->codec_name, us_ffmpeg_hwenc_get_codec_name(type), sizeof(enc->codec_name) - 1);
+ 
++	// Direct V4L2 M2M path for Qualcomm Venus (bypasses FFmpeg v4l2_m2m HEADER_MODE/alignment bugs)
++	if (type == US_HWENC_V4L2_M2M) {
++		us_hwenc_error_e v4l2_err = _v4l2_direct_create(enc);
++		if (v4l2_err != US_HWENC_OK) {
++			us_ffmpeg_hwenc_destroy(enc);
++			return v4l2_err;
++		}
++		*encoder = enc;
++		return US_HWENC_OK;
++	}
++
+ 	// 查找编码器
+ 	const AVCodec *codec = avcodec_find_encoder_by_name(enc->codec_name);
+ 	if (!codec) {
+@@ -246,9 +830,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
      if (type == US_HWENC_VAAPI) {
          enc->ctx->pix_fmt = AV_PIX_FMT_VAAPI;
          sw_fmt = AV_PIX_FMT_NV12; // 软帧用于上传 VAAPI
@@ -39,7 +648,7 @@ index 3e43a1a..8d36b46 100644
      } else {
          enc->ctx->pix_fmt = AV_PIX_FMT_YUV420P;
          sw_fmt = AV_PIX_FMT_YUV420P;
-@@ -306,7 +315,10 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -306,7 +893,10 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
          av_dict_set(&opts, "threads", threads_str, 0);
          av_dict_set(&opts, "sliced_threads", "1", 0);
          av_dict_set(&opts, "thread_type", "slice", 0);
@@ -51,7 +660,7 @@ index 3e43a1a..8d36b46 100644
  
          // 低延迟相关：
          av_dict_set(&opts, "rc_lookahead", "0", 0);
-@@ -327,8 +339,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -327,8 +917,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
          av_dict_set(&opts, "cabac", "0", 0);
          av_dict_set(&opts, "deblock", "0:0", 0);
  
@@ -62,7 +671,15 @@ index 3e43a1a..8d36b46 100644
      } else if (type == US_HWENC_VAAPI) {
  		// VAAPI硬件编码器选项 - 使用CBR模式确保码率生效
  		av_dict_set(&opts, "rc_mode", "CBR", 0);               // 恒定码率模式
-@@ -818,6 +830,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -814,10 +1404,15 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+ 
+ 	uint64_t start_time = us_get_now_monotonic_u64();
+ 
++	if (encoder->v4l2_direct) {
++		return _v4l2_direct_compress(encoder, src, dest, force_key, start_time);
++	}
++
+ 	// 检查输入帧格式
  	if (src->format != V4L2_PIX_FMT_RGB24 && 
  	    src->format != V4L2_PIX_FMT_BGR24 &&
  	    src->format != V4L2_PIX_FMT_YUYV && 
@@ -70,7 +687,7 @@ index 3e43a1a..8d36b46 100644
  	    src->format != V4L2_PIX_FMT_NV12 &&
  	    src->format != V4L2_PIX_FMT_NV16 &&
  	    src->format != V4L2_PIX_FMT_NV21 &&
-@@ -835,8 +848,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -835,8 +1430,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
  	if (encoder->type == US_HWENC_VAAPI) {
  		output_format = AV_PIX_FMT_NV12;
  	}
@@ -81,7 +698,7 @@ index 3e43a1a..8d36b46 100644
  		output_format = AV_PIX_FMT_NV12;
  	}
  	
-@@ -846,6 +859,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -846,6 +1441,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
          input_format = AV_PIX_FMT_BGR24;
      } else if (src->format == V4L2_PIX_FMT_YUYV) {
          input_format = AV_PIX_FMT_YUYV422;
@@ -90,3 +707,53 @@ index 3e43a1a..8d36b46 100644
      } else if (src->format == V4L2_PIX_FMT_YUV420 || src->format == V4L2_PIX_FMT_YVU420) {
          // 支持 I420/YV12 作为输入
          input_format = AV_PIX_FMT_YUV420P;
+@@ -1128,6 +1725,11 @@ void us_ffmpeg_hwenc_destroy(us_ffmpeg_hwenc_s *encoder) {
+ 
+ 	US_LOG_DEBUG("HWENC: Destroying encoder (%s)", us_hwenc_type_to_string(encoder->type));
+ 
++	// 清理直连 V4L2 M2M 资源
++	if (encoder->v4l2_direct || encoder->v4l2_fd >= 0) {
++		_v4l2_direct_destroy(encoder);
++	}
++
+ 	// 清理FFmpeg资源
+ 	if (encoder->sws_ctx) {
+ 		sws_freeContext(encoder->sws_ctx);
+diff --git a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.h b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.h
+index bddcd2b..1f1f217 100644
+--- a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.h
++++ b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.h
+@@ -55,6 +55,13 @@ struct AVBufferRef;
+ struct AVFilterGraph;
+ struct AVFilterContext;
+ 
++// V4L2 MMAP buffer descriptor for direct qcom-venus M2M path
++#define US_V4L2_M2M_MAX_BUFS 4
++typedef struct {
++	void *start;
++	size_t length;
++} us_v4l2_mmap_buf_s;
++
+ // FFmpeg硬件编码器结构体
+ typedef struct {
+     // FFmpeg资源
+@@ -108,6 +115,19 @@ typedef struct {
+ 	
+ 	// 性能统计
+ 	uint64_t total_encode_time_us;
++
++	// Direct V4L2 M2M state (qcom-venus hardware H.264 encoder)
++	bool v4l2_direct;
++	int v4l2_fd;
++	uint v4l2_obuf_cnt;
++	uint v4l2_cbuf_cnt;
++	uint v4l2_stride;
++	uint v4l2_aligned_h;
++	uint v4l2_payload_sz;
++	uint64_t v4l2_ts_idx;
++	bool v4l2_obuf_queued[US_V4L2_M2M_MAX_BUFS];
++	us_v4l2_mmap_buf_s v4l2_obufs[US_V4L2_M2M_MAX_BUFS];
++	us_v4l2_mmap_buf_s v4l2_cbufs[US_V4L2_M2M_MAX_BUFS];
+ } us_ffmpeg_hwenc_s;
+ 
+ // 函数声明

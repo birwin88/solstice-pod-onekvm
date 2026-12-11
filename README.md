@@ -33,7 +33,7 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 | --- | --- | --- |
 | `Dockerfile` | MIT | Multi-stage image build: cross-compiles patched `ustreamer-venus` + patches `silentwind0/kvmd:latest` (`kvmd-mouse-coalesce.patch`) |
 | `.github/workflows/build-release.yml` | MIT | GitHub Actions workflow publishing `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`linux/arm64`) |
-| `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (packages, `/srv/data` storage, systemd service, `override.yaml`, Docker Compose) |
+| `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (pre-flight checks, packages, `/srv/data` storage, deterministic `AR8151` MAC `.link`, systemd service, `override.yaml`, Docker Compose) |
 | `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID, disables `qcom-venus` runtime-PM autosuspend (`power/control=on`), debounces HDMI lock (1.5s) only while `ustreamer` is idle, reconfigures `qcom-camss`, and auto-recovers `i2c-qcom-cci` |
 | `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, passes `--exit-on-device-error` for cool idle on HDMI sleep, and launches `ustreamer-venus` at the exact locked resolution |
 | `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) and `dwc3` IRQ to CPU core 0 (`nice -10`), and pins video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
@@ -90,7 +90,7 @@ git clone https://github.com/birwin88/solstice-pod-onekvm.git
 cd solstice-pod-onekvm
 sudo ./scripts/install-on-pod.sh
 ```
-This automatically installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
+This automatically runs pre-flight kernel/device checks (`/dev/video0`, `/dev/video6`, `configfs`, EDID), installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, pins a deterministic `AR8151` Ethernet MAC in `/etc/systemd/network/10-sp8096-eth-mac.link` (pass `--skip-mac` to skip), and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
 
 > **Releases & Pinned Tags:** Prebuilt `ustreamer-venus` binaries (`+ SHA256SUMS.txt`) are attached to **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** using `YYYYMMDD-HHMM` (CST) tags, and each release publishes a matching GHCR tag (e.g., `ghcr.io/birwin88/solstice-pod-onekvm:20261211-0940`) if you prefer pinning a specific build instead of `:latest`.
 

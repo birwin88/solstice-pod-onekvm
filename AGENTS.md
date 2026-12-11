@@ -91,3 +91,4 @@ Run on the Pod after deployment or changes:
 
 - **Shell scripts:** Keep `scripts/install-on-pod.sh`, `scripts/hdmi-watch.sh`, `scripts/tune-priorities.sh`, and `scripts/build-ustreamer.sh` idempotent; validate edits with `bash -n scripts/*.sh && sh -n scripts/ustreamer-wrapper.sh`.
 - **Releases:** Use `YYYYMMDD-HHMM` tags in CST (`TZ=America/Chicago date +%Y%m%d-%H%M`). Pushing that tag triggers `.github/workflows/build-release.yml` to tag `ghcr.io/birwin88/solstice-pod-onekvm:<YYYYMMDD-HHMM>`, and GitHub Releases should attach prebuilt `ustreamer-venus` (`GPLv3`) + `SHA256SUMS.txt` only (no proprietary blobs).
+- **README Audit on Every Release:** Always review and update `README.md` (pinned release tag example, hardware adaptations, script descriptions, and setup/safety notes) whenever cutting a new `YYYYMMDD-HHMM` release.

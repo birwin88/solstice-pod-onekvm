@@ -6,6 +6,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FORCE_CONFIG=0
 SKIP_STORAGE=0
+SKIP_PREFLIGHT=0
+SKIP_MAC=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -15,10 +17,18 @@ for arg in "$@"; do
         --skip-storage)
             SKIP_STORAGE=1
             ;;
+        --skip-preflight)
+            SKIP_PREFLIGHT=1
+            ;;
+        --skip-mac)
+            SKIP_MAC=1
+            ;;
         -h|--help)
-            echo "Usage: sudo $0 [--force-config] [--skip-storage]"
-            echo "  --force-config  Overwrite /opt/solstice-kvm/override.yaml even if it already exists"
-            echo "  --skip-storage  Skip userdata -> /srv/data partitioning/Docker symlink migration"
+            echo "Usage: sudo $0 [--force-config] [--skip-storage] [--skip-preflight] [--skip-mac]"
+            echo "  --force-config    Overwrite /opt/solstice-kvm/override.yaml even if it already exists"
+            echo "  --skip-storage    Skip userdata -> /srv/data partitioning/Docker symlink migration"
+            echo "  --skip-preflight  Skip pre-flight kernel/device checks"
+            echo "  --skip-mac        Skip writing persistent AR8151 Ethernet MAC (.link) file"
             exit 0
             ;;
         *)
@@ -42,6 +52,47 @@ fi
 log() {
     echo "[solstice-kvm-install] $*"
 }
+
+preflight_checks() {
+    log "0/6 Running pre-flight checks..."
+    local warns=0
+
+    if [ -e /dev/video0 ]; then
+        log "  [OK]   /dev/video0 (qcom-camss HDMI capture)"
+    else
+        log "  [WARN] /dev/video0 missing — include both bridge-diagnostic.dtsi and camss-diagnostic.dtsi (README Step 2)"
+        warns=$((warns + 1))
+    fi
+
+    if [ -e /dev/video6 ]; then
+        log "  [OK]   /dev/video6 (qcom-venus hardware H.264)"
+    else
+        log "  [WARN] /dev/video6 missing — apply patches/kernel-venus-h264-3xx-guard.patch (ustreamer will fall back to software libx264)"
+        warns=$((warns + 1))
+    fi
+
+    if mountpoint -q /sys/kernel/config 2>/dev/null || [ -d /sys/kernel/config/usb_gadget ]; then
+        log "  [OK]   /sys/kernel/config (USB gadget configfs)"
+    else
+        log "  [WARN] /sys/kernel/config missing — enable CONFIG_USB_CONFIGFS=y, CONFIG_USB_CONFIGFS_F_HID=y, CONFIG_USB_CONFIGFS_MASS_STORAGE=y and disable CONFIG_USB_G_SERIAL (README Step 2)"
+        warns=$((warns + 1))
+    fi
+
+    if [ -s /usr/local/share/sp8096-audio-test-edid.bin ]; then
+        log "  [OK]   /usr/local/share/sp8096-audio-test-edid.bin (1080p60 EDID)"
+    else
+        log "  [WARN] /usr/local/share/sp8096-audio-test-edid.bin missing — generate with Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py"
+        warns=$((warns + 1))
+    fi
+
+    if [ "$warns" -gt 0 ]; then
+        log "Pre-flight completed with $warns warning(s); continuing installation..."
+    fi
+}
+
+if [ "$SKIP_PREFLIGHT" -eq 0 ]; then
+    preflight_checks
+fi
 
 log "1/6 Installing required host packages..."
 export DEBIAN_FRONTEND=noninteractive
@@ -126,18 +177,45 @@ else
     log "Keeping existing /opt/solstice-kvm/override.yaml (use --force-config to overwrite)"
 fi
 
-log "5/6 Enabling solstice-kvm-hdmi.service..."
+log "5/6 Configuring persistent AR8151 MAC and enabling solstice-kvm-hdmi.service..."
+if [ "$SKIP_MAC" -eq 0 ]; then
+    MAC_LINK="/etc/systemd/network/10-sp8096-eth-mac.link"
+    if [ ! -f "$MAC_LINK" ]; then
+        SEED=""
+        if [ -r /sys/devices/soc0/serial_number ]; then
+            SEED=$(tr -d '[:space:]' < /sys/devices/soc0/serial_number)
+        elif [ -r /etc/machine-id ]; then
+            SEED=$(tr -d '[:space:]' < /etc/machine-id)
+        fi
+        if [ -n "$SEED" ]; then
+            HEX=$(printf '%s' "$SEED" | sha256sum | cut -c1-10)
+            DETERM_MAC=$(printf '02:%s:%s:%s:%s:%s' \
+                "$(printf '%s' "$HEX" | cut -c1-2)" \
+                "$(printf '%s' "$HEX" | cut -c3-4)" \
+                "$(printf '%s' "$HEX" | cut -c5-6)" \
+                "$(printf '%s' "$HEX" | cut -c7-8)" \
+                "$(printf '%s' "$HEX" | cut -c9-10)")
+            mkdir -p /etc/systemd/network
+            cat > "$MAC_LINK" <<EOF
+[Match]
+Driver=atl1c
+
+[Link]
+MACAddress=$DETERM_MAC
+EOF
+            chmod 0644 "$MAC_LINK"
+            log "Pinned deterministic AR8151 MAC ($DETERM_MAC) in $MAC_LINK (takes effect on next reboot)"
+        else
+            log "WARNING: Could not read SoC serial_number or machine-id; skipping MAC pinning."
+        fi
+    else
+        log "Keeping existing persistent MAC config: $MAC_LINK"
+    fi
+fi
+
 systemctl daemon-reload
 systemctl enable --now solstice-kvm-hdmi.service
 systemctl restart solstice-kvm-hdmi.service
-
-if [ ! -s /usr/local/share/sp8096-audio-test-edid.bin ]; then
-    echo ""
-    echo "WARNING: /usr/local/share/sp8096-audio-test-edid.bin not found."
-    echo "         Generate it with Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py"
-    echo "         so TC358840 advertises a 1080p60 EDID to HDMI sources."
-    echo ""
-fi
 
 log "6/6 Pulling and starting One-KVM container..."
 "${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml pull

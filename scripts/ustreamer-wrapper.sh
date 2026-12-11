@@ -37,7 +37,7 @@ for arg in "$@"; do
     shift
 done
 
-nice -n 10 taskset -c 1-3 "$USTREAMER_BIN" "$@" --device-timeout=3 &
+nice -n 10 taskset -c 1-3 "$USTREAMER_BIN" "$@" --device-timeout=3 --exit-on-device-error &
 CHILD=$!
 wait "$CHILD"
 RC=$?

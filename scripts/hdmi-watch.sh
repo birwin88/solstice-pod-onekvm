@@ -11,6 +11,18 @@ log() {
     echo "[solstice-kvm-hdmi] $(date +%H:%M:%S) $*"
 }
 
+disable_venus_autosuspend() {
+    # Prevent qcom-venus (c00000.video-codec*) from runtime-PM autosuspending after 2s idle,
+    # which locks up APQ8096 when VIDIOC_STREAMOFF runs during ustreamer teardown.
+    local d
+    for d in /sys/bus/platform/devices/*venus* /sys/bus/platform/devices/*video-codec* \
+             /sys/class/video4linux/video6/device /sys/class/video4linux/video6/device/..; do
+        if [ -e "$d/power/control" ]; then
+            echo on > "$d/power/control" 2>/dev/null || true
+        fi
+    done
+}
+
 streamer_pids() {
     pgrep -f 'kvmd/streamer: ustreamer|ustreamer-venus' 2>/dev/null || true
 }
@@ -66,6 +78,7 @@ configure_pipeline() {
     local sub="$1"
     local w="$2"
     local h="$3"
+    disable_venus_autosuspend
     log "Configuring qcom-camss pipeline for ${w}x${h} UYVY..."
     v4l2-ctl -d "$sub" --set-dv-bt-timings query >/dev/null 2>&1 || true
     media-ctl -d "$MEDIA_DEV" -r >/dev/null 2>&1 || true
@@ -88,6 +101,7 @@ configure_pipeline() {
 
 trap 'stop_streamer; exit 0' TERM INT HUP
 
+disable_venus_autosuspend
 stop_streamer
 EDID_LOADED=0
 FAIL_COUNT=0

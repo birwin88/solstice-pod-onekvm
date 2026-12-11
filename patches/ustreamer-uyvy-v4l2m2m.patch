@@ -1,5 +1,5 @@
 diff --git a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
-index 3e43a1a..0aad792 100644
+index 3e43a1a..c52aded 100644
 --- a/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
 +++ b/src/ustreamer/encoders/ffmpeg_hwenc/ffmpeg_hwenc.c
 @@ -1,9 +1,16 @@
@@ -41,7 +41,7 @@ index 3e43a1a..0aad792 100644
  	if (cpu_count <= 0) {
  		cpu_count = 1;
  	}
-@@ -182,6 +195,565 @@ const char* us_ffmpeg_hwenc_get_codec_name(us_hwenc_type_e type) {
+@@ -182,6 +195,590 @@ const char* us_ffmpeg_hwenc_get_codec_name(us_hwenc_type_e type) {
  
  // （无实现）
  
@@ -254,6 +254,21 @@ index 3e43a1a..0aad792 100644
 +	encoder->v4l2_direct = false;
 +}
 +
++static us_hwenc_error_e _v4l2_direct_probe(us_ffmpeg_hwenc_s *enc) {
++	int fd = _v4l2_find_venus_encoder(enc->device_path, sizeof(enc->device_path));
++	if (fd < 0) {
++		US_LOG_ERROR("HWENC: No Qualcomm Venus H.264 M2M encoder found under /dev/video*");
++		return US_HWENC_ERROR_DEVICE_NOT_FOUND;
++	}
++	close(fd);
++	enc->v4l2_fd = -1;
++	enc->v4l2_direct = true;
++	enc->initialized = true;
++	US_LOG_INFO("HWENC: Direct V4L2 M2M encoder ready (lazy open qcom-venus @ %s, %dx%d @ %u kbps, gop %u)",
++	            enc->device_path, enc->width, enc->height, enc->bitrate_kbps, enc->gop_size);
++	return US_HWENC_OK;
++}
++
 +static us_hwenc_error_e _v4l2_direct_create(us_ffmpeg_hwenc_s *enc) {
 +	int fd = _v4l2_find_venus_encoder(enc->device_path, sizeof(enc->device_path));
 +	if (fd < 0) {
@@ -428,6 +443,16 @@ index 3e43a1a..0aad792 100644
 +                                              us_frame_s *dest,
 +                                              bool force_key,
 +                                              uint64_t start_time) {
++	if (encoder->v4l2_fd < 0) {
++		us_hwenc_error_e init_err = _v4l2_direct_create(encoder);
++		if (init_err != US_HWENC_OK) {
++			_v4l2_direct_destroy(encoder);
++			encoder->v4l2_direct = true;
++			pthread_mutex_unlock(&encoder->mutex);
++			return init_err;
++		}
++	}
++
 +	// Drain any already-completed OUTPUT buffers first
 +	for (;;) {
 +		struct v4l2_buffer dq_out = {0};
@@ -607,7 +632,7 @@ index 3e43a1a..0aad792 100644
  // 创建编码器的核心实现
  us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
                                         us_hwenc_type_e type,
-@@ -200,6 +772,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -200,6 +797,7 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
  		US_LOG_ERROR("HWENC: Failed to allocate encoder structure");
  		return US_HWENC_ERROR_MEMORY;
  	}
@@ -615,13 +640,13 @@ index 3e43a1a..0aad792 100644
  
  	// 初始化互斥锁
  	if (pthread_mutex_init(&enc->mutex, NULL) != 0) {
-@@ -217,6 +790,17 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -217,6 +815,17 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
  	enc->gop_size = gop_size;
  	strncpy(enc->codec_name, us_ffmpeg_hwenc_get_codec_name(type), sizeof(enc->codec_name) - 1);
  
 +	// Direct V4L2 M2M path for Qualcomm Venus (bypasses FFmpeg v4l2_m2m HEADER_MODE/alignment bugs)
 +	if (type == US_HWENC_V4L2_M2M) {
-+		us_hwenc_error_e v4l2_err = _v4l2_direct_create(enc);
++		us_hwenc_error_e v4l2_err = _v4l2_direct_probe(enc);
 +		if (v4l2_err != US_HWENC_OK) {
 +			us_ffmpeg_hwenc_destroy(enc);
 +			return v4l2_err;
@@ -633,7 +658,7 @@ index 3e43a1a..0aad792 100644
  	// 查找编码器
  	const AVCodec *codec = avcodec_find_encoder_by_name(enc->codec_name);
  	if (!codec) {
-@@ -246,9 +830,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -246,9 +855,12 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
      if (type == US_HWENC_VAAPI) {
          enc->ctx->pix_fmt = AV_PIX_FMT_VAAPI;
          sw_fmt = AV_PIX_FMT_NV12; // 软帧用于上传 VAAPI
@@ -648,7 +673,7 @@ index 3e43a1a..0aad792 100644
      } else {
          enc->ctx->pix_fmt = AV_PIX_FMT_YUV420P;
          sw_fmt = AV_PIX_FMT_YUV420P;
-@@ -306,7 +893,10 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -306,7 +918,10 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
          av_dict_set(&opts, "threads", threads_str, 0);
          av_dict_set(&opts, "sliced_threads", "1", 0);
          av_dict_set(&opts, "thread_type", "slice", 0);
@@ -660,7 +685,7 @@ index 3e43a1a..0aad792 100644
  
          // 低延迟相关：
          av_dict_set(&opts, "rc_lookahead", "0", 0);
-@@ -327,8 +917,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
+@@ -327,8 +942,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_create(us_ffmpeg_hwenc_s **encoder,
          av_dict_set(&opts, "cabac", "0", 0);
          av_dict_set(&opts, "deblock", "0:0", 0);
  
@@ -671,7 +696,7 @@ index 3e43a1a..0aad792 100644
      } else if (type == US_HWENC_VAAPI) {
  		// VAAPI硬件编码器选项 - 使用CBR模式确保码率生效
  		av_dict_set(&opts, "rc_mode", "CBR", 0);               // 恒定码率模式
-@@ -814,10 +1404,15 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -814,10 +1429,15 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
  
  	uint64_t start_time = us_get_now_monotonic_u64();
  
@@ -687,7 +712,7 @@ index 3e43a1a..0aad792 100644
  	    src->format != V4L2_PIX_FMT_NV12 &&
  	    src->format != V4L2_PIX_FMT_NV16 &&
  	    src->format != V4L2_PIX_FMT_NV21 &&
-@@ -835,8 +1430,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -835,8 +1455,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
  	if (encoder->type == US_HWENC_VAAPI) {
  		output_format = AV_PIX_FMT_NV12;
  	}
@@ -698,7 +723,7 @@ index 3e43a1a..0aad792 100644
  		output_format = AV_PIX_FMT_NV12;
  	}
  	
-@@ -846,6 +1441,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
+@@ -846,6 +1466,8 @@ us_hwenc_error_e us_ffmpeg_hwenc_compress(us_ffmpeg_hwenc_s *encoder,
          input_format = AV_PIX_FMT_BGR24;
      } else if (src->format == V4L2_PIX_FMT_YUYV) {
          input_format = AV_PIX_FMT_YUYV422;
@@ -707,7 +732,7 @@ index 3e43a1a..0aad792 100644
      } else if (src->format == V4L2_PIX_FMT_YUV420 || src->format == V4L2_PIX_FMT_YVU420) {
          // 支持 I420/YV12 作为输入
          input_format = AV_PIX_FMT_YUV420P;
-@@ -1128,6 +1725,11 @@ void us_ffmpeg_hwenc_destroy(us_ffmpeg_hwenc_s *encoder) {
+@@ -1128,6 +1750,11 @@ void us_ffmpeg_hwenc_destroy(us_ffmpeg_hwenc_s *encoder) {
  
  	US_LOG_DEBUG("HWENC: Destroying encoder (%s)", us_hwenc_type_to_string(encoder->type));
  
@@ -757,3 +782,111 @@ index bddcd2b..1f1f217 100644
  } us_ffmpeg_hwenc_s;
  
  // 函数声明
+diff --git a/src/ustreamer/stream.c b/src/ustreamer/stream.c
+index 7b23935..d740202 100644
+--- a/src/ustreamer/stream.c
++++ b/src/ustreamer/stream.c
+@@ -161,37 +161,10 @@ void us_stream_destroy(us_stream_s *stream) {
+ 	free(stream);
+ }
+ 
+-void us_stream_loop(us_stream_s *stream) {
++#ifdef WITH_FFMPEG
++static void _stream_init_ffmpeg_enc(us_stream_s *stream) {
+ 	us_stream_runtime_s *const run = stream->run;
+ 	us_capture_s *const cap = stream->cap;
+-
+-	atomic_store(&run->http->last_request_ts, us_get_now_monotonic());
+-    // 避免同步 stdout 输出造成抖动；如需查看请开启 DEBUG 级别日志
+-	if (stream->h264_sink != NULL ) {
+-		run->h264_tmp_src = us_frame_init();
+-		run->h264_dest = us_frame_init();
+-		run->h264_enc = us_m2m_h264_encoder_init("H264", stream->h264_m2m_path, stream->h264_bitrate, stream->h264_gop);
+-	}
+-#ifdef WITH_MPP
+-	// 初始化MPP transcoder (用于RKMPP硬件加速)
+-	if (stream->h264_sink != NULL && stream->h264_hwenc != NULL && 
+-		strcasecmp(stream->h264_hwenc, "rkmpp") == 0) {
+-		US_LOG_INFO("H264: Initializing native MPP transcoder for RKMPP ...");
+-		
+-		us_mpp_error_e mpp_error = us_mpp_transcoder_create(&run->mpp_transcoder,
+-			cap->width, cap->height, stream->h264_bitrate, stream->h264_gop,
+-			30, 1); // 假设30fps，可以后续配置化
+-			
+-		if (mpp_error != US_MPP_OK) {
+-			US_LOG_ERROR("H264: Failed to initialize MPP transcoder: %s", us_mpp_error_string(mpp_error));
+-			run->mpp_transcoder = NULL;
+-		} else {
+-			US_LOG_INFO("H264: MPP transcoder initialized successfully (native RKMPP)");
+-		}
+-	}
+-#endif
+-
+-#ifdef WITH_FFMPEG
+ 	if (stream->h264_sink != NULL && stream->enc->type == US_ENCODER_TYPE_FFMPEG_VIDEO &&
+ 		!(stream->h264_hwenc != NULL && strcasecmp(stream->h264_hwenc, "rkmpp") == 0)) {
+ 		US_LOG_INFO("H264: Initializing FFmpeg hardware encoder ...");
+@@ -241,13 +214,50 @@ void us_stream_loop(us_stream_s *stream) {
+ 				us_hwenc_type_to_string(hwenc_type));
+ 		}
+ 	}
++}
++#endif
++
++void us_stream_loop(us_stream_s *stream) {
++	us_stream_runtime_s *const run = stream->run;
++	us_capture_s *const cap = stream->cap;
++
++	atomic_store(&run->http->last_request_ts, us_get_now_monotonic());
++    // 避免同步 stdout 输出造成抖动；如需查看请开启 DEBUG 级别日志
++	if (stream->h264_sink != NULL ) {
++		run->h264_tmp_src = us_frame_init();
++		run->h264_dest = us_frame_init();
++		run->h264_enc = us_m2m_h264_encoder_init("H264", stream->h264_m2m_path, stream->h264_bitrate, stream->h264_gop);
++	}
++#ifdef WITH_MPP
++	// 初始化MPP transcoder (用于RKMPP硬件加速)
++	if (stream->h264_sink != NULL && stream->h264_hwenc != NULL && 
++		strcasecmp(stream->h264_hwenc, "rkmpp") == 0) {
++		US_LOG_INFO("H264: Initializing native MPP transcoder for RKMPP ...");
++		
++		us_mpp_error_e mpp_error = us_mpp_transcoder_create(&run->mpp_transcoder,
++			cap->width, cap->height, stream->h264_bitrate, stream->h264_gop,
++			30, 1); // 假设30fps，可以后续配置化
++			
++		if (mpp_error != US_MPP_OK) {
++			US_LOG_ERROR("H264: Failed to initialize MPP transcoder: %s", us_mpp_error_string(mpp_error));
++			run->mpp_transcoder = NULL;
++		} else {
++			US_LOG_INFO("H264: MPP transcoder initialized successfully (native RKMPP)");
++		}
++	}
+ #endif
++
+ #ifdef WITH_MEDIACODEC
+ 	if (stream->h264_sink != NULL && stream->enc->type == US_ENCODER_TYPE_MEDIACODEC_VIDEO) {
+ 		us_android_mediacodec_init(&run->android_bridge_enc, cap->width, cap->height, stream->h264_bitrate, stream->h264_gop);
+ 	}
+ #endif
+ 	while (!_stream_init_loop(stream)) {
++#ifdef WITH_FFMPEG
++		if (run->ffmpeg_enc == NULL) {
++			_stream_init_ffmpeg_enc(stream);
++		}
++#endif
+ 		atomic_bool threads_stop;
+ 		atomic_init(&threads_stop, false);
+ 
+@@ -362,6 +372,12 @@ void us_stream_loop(us_stream_s *stream) {
+ 		atomic_store(&threads_stop, false);
+ 
+ 		us_encoder_close(stream->enc);
++#ifdef WITH_FFMPEG
++		if (run->ffmpeg_enc != NULL) {
++			US_LOG_INFO("H264: Destroying encoder before capture close ...");
++			US_DELETE(run->ffmpeg_enc, us_ffmpeg_hwenc_destroy);
++		}
++#endif
+ 		us_capture_close(cap);
+ 
+ 		if (!atomic_load(&run->stop)) {

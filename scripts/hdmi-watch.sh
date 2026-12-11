@@ -11,15 +11,26 @@ log() {
     echo "[solstice-kvm-hdmi] $(date +%H:%M:%S) $*"
 }
 
+streamer_pids() {
+    pgrep -f 'kvmd/streamer: ustreamer|ustreamer-venus' 2>/dev/null || true
+}
+
+streamer_active() {
+    [ -n "$(streamer_pids)" ]
+}
+
 stop_streamer() {
     rm -f "$READY_FILE"
-    if pgrep -f 'ustreamer-venus' >/dev/null 2>&1; then
-        pkill -TERM -f 'ustreamer-venus' 2>/dev/null || true
-        for _ in 1 2 3 4 5; do
-            pgrep -f 'ustreamer-venus' >/dev/null 2>&1 || break
+    local pids
+    pids=$(streamer_pids)
+    if [ -n "$pids" ]; then
+        kill -TERM $pids 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            streamer_active || break
             sleep 0.2
         done
-        pkill -KILL -f 'ustreamer-venus' 2>/dev/null || true
+        pids=$(streamer_pids)
+        [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
     fi
 }
 
@@ -83,21 +94,31 @@ FAIL_COUNT=0
 
 while true; do
     # While ready file is present AND ustreamer is actively running, DO NOT touch I2C!
-    if [ -s "$READY_FILE" ] && pgrep -f 'ustreamer-venus' >/dev/null 2>&1; then
+    if [ -s "$READY_FILE" ] && streamer_active; then
         /opt/solstice-kvm/tune-priorities.sh
         sleep 2
         continue
     fi
 
     # If ready file was present but ustreamer exited (signal lost / timeout), clear ready file
-    if [ -s "$READY_FILE" ] && ! pgrep -f 'ustreamer-venus' >/dev/null 2>&1; then
-        # Give wrapper 3s to spawn ustreamer right after we published .hdmi-ready
-        sleep 3
-        if pgrep -f 'ustreamer-venus' >/dev/null 2>&1; then
+    if [ -s "$READY_FILE" ] && ! streamer_active; then
+        # Give wrapper up to 5s to spawn ustreamer right after we published .hdmi-ready
+        for _ in 1 2 3 4 5; do
+            sleep 1
+            streamer_active && break
+        done
+        if streamer_active; then
             continue
         fi
         log "ustreamer not running — re-checking HDMI signal lock"
         rm -f "$READY_FILE"
+    fi
+
+    # Safety guard: never probe TC358840 over I2C or reset media-ctl while streamer is running
+    if streamer_active; then
+        /opt/solstice-kvm/tune-priorities.sh
+        sleep 2
+        continue
     fi
 
     SUBDEV=$(find_subdev)
@@ -116,10 +137,18 @@ while true; do
         W=$(printf '%s\n' "$TIMINGS" | awk '/Active width:/ {print $3; exit}')
         H=$(printf '%s\n' "$TIMINGS" | awk '/Active height:/ {print $3; exit}')
         if [ -n "$W" ] && [ -n "$H" ] && [ "$W" -ge 320 ] && [ "$H" -ge 240 ]; then
-            log "HDMI signal locked: ${W}x${H}"
-            configure_pipeline "$SUBDEV" "$W" "$H"
-            sleep 3
-            continue
+            # 1.5s HDMI stability debounce: avoid configuring qcom-camss mid-handshake on laptop wake
+            sleep 1.5
+            TIMINGS2=$(v4l2-ctl -d "$SUBDEV" --query-dv-timings 2>&1)
+            RC2=$?
+            W2=$(printf '%s\n' "$TIMINGS2" | awk '/Active width:/ {print $3; exit}')
+            H2=$(printf '%s\n' "$TIMINGS2" | awk '/Active height:/ {print $3; exit}')
+            if [ $RC2 -eq 0 ] && [ "$W2" = "$W" ] && [ "$H2" = "$H" ]; then
+                log "HDMI signal locked: ${W}x${H}"
+                configure_pipeline "$SUBDEV" "$W" "$H"
+                sleep 5
+                continue
+            fi
         fi
     else
         FAIL_COUNT=$((FAIL_COUNT + 1))

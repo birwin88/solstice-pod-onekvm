@@ -194,7 +194,10 @@ while true; do
                 FAIL_COUNT=0
                 continue
             fi
-            if [ $EDID_LOADED -eq 0 ] || printf '%s\n' "$STATUS" | grep -q "Number of EDID blocks: 0"; then
+            if [ $EDID_LOADED -eq 0 ] \
+                || printf '%s\n' "$STATUS" | grep -Fq "Number of EDID blocks: 0" \
+                || (printf '%s\n' "$STATUS" | grep -Fq "Cable detected (+5V power): yes" \
+                    && printf '%s\n' "$STATUS" | grep -Fq "Hotplug enabled: no"); then
                 if load_edid "$SUBDEV"; then
                     EDID_LOADED=1
         /opt/solstice-kvm/tune-priorities.sh

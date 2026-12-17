@@ -5,6 +5,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FORCE_CONFIG=0
+FORCE_MAC=0
 SKIP_STORAGE=0
 SKIP_PREFLIGHT=0
 SKIP_MAC=0
@@ -13,6 +14,9 @@ for arg in "$@"; do
     case "$arg" in
         --force-config)
             FORCE_CONFIG=1
+            ;;
+        --force-mac)
+            FORCE_MAC=1
             ;;
         --skip-storage)
             SKIP_STORAGE=1
@@ -24,8 +28,9 @@ for arg in "$@"; do
             SKIP_MAC=1
             ;;
         -h|--help)
-            echo "Usage: sudo $0 [--force-config] [--skip-storage] [--skip-preflight] [--skip-mac]"
+            echo "Usage: sudo $0 [--force-config] [--force-mac] [--skip-storage] [--skip-preflight] [--skip-mac]"
             echo "  --force-config    Overwrite /opt/solstice-kvm/override.yaml even if it already exists"
+            echo "  --force-mac       Re-write /etc/systemd/network/10-sp8096-eth-mac.link (e.g. switch to factory /persist/eth.txt MAC)"
             echo "  --skip-storage    Skip userdata -> /srv/data partitioning/Docker symlink migration"
             echo "  --skip-preflight  Skip pre-flight kernel/device checks"
             echo "  --skip-mac        Skip writing persistent AR8151 Ethernet MAC (.link) file"
@@ -256,25 +261,56 @@ else
     log "Keeping existing /opt/solstice-kvm/override.yaml (use --force-config to overwrite)"
 fi
 
+read_persist_factory_mac() {
+    local persist_dev="/dev/disk/by-partlabel/persist"
+    local mnt="" mac=""
+    [ -b "$persist_dev" ] || return 1
+    mnt="$(mktemp -d)" || return 1
+    if mount -t ext4 -o ro,noload "$persist_dev" "$mnt" 2>/dev/null || mount -o ro "$persist_dev" "$mnt" 2>/dev/null; then
+        if [ -r "$mnt/eth.txt" ]; then
+            mac="$(tr -d '[:space:]' < "$mnt/eth.txt" | tr '[:upper:]' '[:lower:]')"
+        fi
+        umount "$mnt" 2>/dev/null || true
+    fi
+    rmdir "$mnt" 2>/dev/null || true
+    if echo "$mac" | grep -Eq '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' \
+        && [ "$mac" != "00:00:00:00:00:00" ] \
+        && [ "$mac" != "ff:ff:ff:ff:ff:ff" ]; then
+        printf '%s\n' "$mac"
+        return 0
+    fi
+    return 1
+}
+
 log "5/6 Configuring persistent AR8151 MAC and enabling solstice-kvm-hdmi.service..."
 NEW_MAC_PINNED=""
 if [ "$SKIP_MAC" -eq 0 ]; then
     MAC_LINK="/etc/systemd/network/10-sp8096-eth-mac.link"
-    if [ ! -f "$MAC_LINK" ]; then
-        SEED=""
-        if [ -r /sys/devices/soc0/serial_number ]; then
-            SEED=$(tr -d '[:space:]' < /sys/devices/soc0/serial_number)
-        elif [ -r /etc/machine-id ]; then
-            SEED=$(tr -d '[:space:]' < /etc/machine-id)
+    if [ ! -f "$MAC_LINK" ] || [ "$FORCE_MAC" -eq 1 ]; then
+        PIN_MAC=""
+        MAC_SRC=""
+        PIN_MAC="$(read_persist_factory_mac || true)"
+        if [ -n "$PIN_MAC" ]; then
+            MAC_SRC="factory /persist/eth.txt"
+        else
+            SEED=""
+            if [ -r /sys/devices/soc0/serial_number ]; then
+                SEED=$(tr -d '[:space:]' < /sys/devices/soc0/serial_number)
+            elif [ -r /etc/machine-id ]; then
+                SEED=$(tr -d '[:space:]' < /etc/machine-id)
+            fi
+            if [ -n "$SEED" ]; then
+                HEX=$(printf '%s' "$SEED" | sha256sum | cut -c1-10)
+                PIN_MAC=$(printf '02:%s:%s:%s:%s:%s' \
+                    "$(printf '%s' "$HEX" | cut -c1-2)" \
+                    "$(printf '%s' "$HEX" | cut -c3-4)" \
+                    "$(printf '%s' "$HEX" | cut -c5-6)" \
+                    "$(printf '%s' "$HEX" | cut -c7-8)" \
+                    "$(printf '%s' "$HEX" | cut -c9-10)")
+                MAC_SRC="deterministic SoC serial"
+            fi
         fi
-        if [ -n "$SEED" ]; then
-            HEX=$(printf '%s' "$SEED" | sha256sum | cut -c1-10)
-            DETERM_MAC=$(printf '02:%s:%s:%s:%s:%s' \
-                "$(printf '%s' "$HEX" | cut -c1-2)" \
-                "$(printf '%s' "$HEX" | cut -c3-4)" \
-                "$(printf '%s' "$HEX" | cut -c5-6)" \
-                "$(printf '%s' "$HEX" | cut -c7-8)" \
-                "$(printf '%s' "$HEX" | cut -c9-10)")
+        if [ -n "$PIN_MAC" ]; then
             mkdir -p /etc/systemd/network
             cat > "$MAC_LINK" <<EOF
 [Match]
@@ -282,13 +318,13 @@ Driver=atl1c
 
 [Link]
 NamePolicy=keep kernel database onboard slot path
-MACAddress=$DETERM_MAC
+MACAddress=$PIN_MAC
 EOF
             chmod 0644 "$MAC_LINK"
-            NEW_MAC_PINNED="$DETERM_MAC"
-            log "Pinned deterministic AR8151 MAC ($DETERM_MAC) in $MAC_LINK (takes effect on next reboot)"
+            NEW_MAC_PINNED="$PIN_MAC"
+            log "Pinned AR8151 MAC ($PIN_MAC from $MAC_SRC) in $MAC_LINK (takes effect on next reboot)"
         else
-            log "WARNING: Could not read SoC serial_number or machine-id; skipping MAC pinning."
+            log "WARNING: Could not read /persist/eth.txt, SoC serial_number, or machine-id; skipping MAC pinning."
         fi
     else
         if ! grep -q '^NamePolicy=' "$MAC_LINK"; then

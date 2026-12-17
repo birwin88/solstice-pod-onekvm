@@ -165,8 +165,8 @@ fi
 printf '\n#include "bridge-diagnostic.dtsi"\n#include "camss-diagnostic.dtsi"\n' \
     >> arch/arm64/boot/dts/qcom/apq8096-mersive-sp8096.dts
 
-# Baseline SP8096 patches (0001-0005)
-for p in "$SPL_DIR"/patches/*.patch; do
+# Baseline SP8096 patches (0001-0004; 0005 is superseded by apq8096-quat-mi2s-tx-wip.patch below)
+for p in "$SPL_DIR"/patches/000[1-4]-*.patch; do
     patch -p1 < "$p"
 done
 

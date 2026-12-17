@@ -122,14 +122,34 @@ if [ "$SKIP_STORAGE" -eq 0 ] && [ -e /dev/disk/by-partlabel/userdata ]; then
     log "2/6 Configuring /srv/data storage on userdata partition..."
     if ! mountpoint -q /srv/data; then
         mkdir -p /srv/data
-        if ! blkid -o value -s TYPE /dev/disk/by-partlabel/userdata >/dev/null 2>&1; then
+        UD_DEV="/dev/disk/by-partlabel/userdata"
+        UD_TYPE="$(blkid -o value -s TYPE "$UD_DEV" 2>/dev/null || true)"
+        if [ -z "$UD_TYPE" ]; then
             log "Formatting empty userdata partition as ext4 (POD_DATA)..."
-            mkfs.ext4 -F -L POD_DATA /dev/disk/by-partlabel/userdata
+            mkfs.ext4 -F -L POD_DATA "$UD_DEV"
+            udevadm settle 2>/dev/null || true
+            UD_TYPE="ext4"
+        elif [ "$UD_TYPE" != "ext4" ]; then
+            log "ERROR: $UD_DEV has unexpected filesystem type '$UD_TYPE' (expected ext4 or blank)."
+            log "  If it only contains old Android/stock data you do not need, format it first with:"
+            log "    sudo mkfs.ext4 -F -L POD_DATA $UD_DEV"
+            log "  Or re-run this installer with --skip-storage."
+            exit 1
         fi
-        if ! grep -q '/srv/data' /etc/fstab; then
-            echo 'LABEL=POD_DATA /srv/data ext4 defaults,noatime 0 2' >> /etc/fstab
+        # Heal any prior broken LABEL=POD_DATA entry in /etc/fstab (e.g. existing unlabeled ext4)
+        if grep -qE '^LABEL=POD_DATA[[:space:]]+/srv/data[[:space:]]' /etc/fstab; then
+            sed -i 's|^LABEL=POD_DATA[[:space:]]\+/srv/data[[:space:]].*|/dev/disk/by-partlabel/userdata /srv/data ext4 defaults,noatime 0 2|' /etc/fstab
+        elif ! grep -qE '[[:space:]]/srv/data[[:space:]]' /etc/fstab; then
+            echo '/dev/disk/by-partlabel/userdata /srv/data ext4 defaults,noatime 0 2' >> /etc/fstab
         fi
-        mount /srv/data
+        systemctl daemon-reload
+        if ! mount /srv/data; then
+            log "ERROR: Failed to mount $UD_DEV at /srv/data (it may contain encrypted or corrupt old Android userdata)."
+            log "  If you do not need the existing data on userdata, format it cleanly with:"
+            log "    sudo mkfs.ext4 -F -L POD_DATA $UD_DEV"
+            log "  Then re-run: sudo $0"
+            exit 1
+        fi
     fi
 
     # Migrate /var/lib/docker and /var/lib/containerd onto /srv/data if not already symlinked

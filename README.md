@@ -89,7 +89,7 @@ Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstic
   - `CONFIG_USB_CONFIGFS_MASS_STORAGE=y`
   - `CONFIG_USB_CONFIGFS_ACM=y`
 - Apply `patches/kernel-venus-h264-3xx-guard.patch` (for `qcom-venus` hardware H.264 on `MSM8996`) and `patches/dts-usb2-gadget-lpm-disable.patch` (for `~1 ms` USB HID without LPM `Sleep` stalls) before building the kernel & DTB.
-- Generate the 1080p60 EDID with `Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py` and place it at `/usr/local/share/sp8096-audio-test-edid.bin` on the Pod.
+- *(Note: No manual EDID generation is needed — `install-on-pod.sh` automatically installs the anonymous 1080p60 EDID at `/usr/local/share/sp8096-audio-test-edid.bin`.)*
 - *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + passive thermal cooling), optionally raise `/thermal-zones/cpu{0..3}-thermal/trips/trip-point0` `temperature` to `75000` (`75 °C`) with `fdtput`, sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`. (`install-on-pod.sh` automatically disables `sp8096-cpufreq-cap.service` in Step 3 so `1.25 GHz` clocks persist across reboots.)
 
 ### 3. One-Command Pod Install (`scripts/install-on-pod.sh`)
@@ -100,7 +100,7 @@ git clone https://github.com/birwin88/solstice-pod-onekvm.git
 cd solstice-pod-onekvm
 sudo ./scripts/install-on-pod.sh
 ```
-This automatically runs pre-flight kernel/device checks (`/dev/video0`, `/dev/video6`, `configfs`, EDID), installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, pins a deterministic `AR8151` Ethernet MAC in `/etc/systemd/network/10-sp8096-eth-mac.link` (pass `--skip-mac` to skip), and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
+This automatically runs driver-aware pre-flight kernel/device checks (`qcom-camss`/`tc358840`, `qcom-venus-encoder`, `7600000.usb` gadget/`configfs`, and EDID), installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), automatically installs the 1080p60 EDID at `/usr/local/share/sp8096-audio-test-edid.bin`, formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, pins a deterministic `AR8151` Ethernet MAC in `/etc/systemd/network/10-sp8096-eth-mac.link` (pass `--skip-mac` to skip), and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
 
 > **Releases & Pinned Tags:** Prebuilt `ustreamer-venus` binaries (`+ SHA256SUMS.txt`) are attached to **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** using `YYYYMMDD-HHMM` (CST) tags, and each release publishes a matching GHCR tag (e.g., `ghcr.io/birwin88/solstice-pod-onekvm:20261217-0942`) if you prefer pinning a specific build instead of `:latest`.
 

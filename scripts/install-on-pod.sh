@@ -56,33 +56,77 @@ log() {
 preflight_checks() {
     log "0/6 Running pre-flight checks..."
     local warns=0
+    local f vname camss_dev="" tc_subdev="" venus_dev=""
+    local udc_func="" kcfg="" kcfg_gserial="" kcfg_hid="" kcfg_ms=""
 
-    if [ -e /dev/video0 ]; then
-        log "  [OK]   /dev/video0 (qcom-camss HDMI capture)"
+    for f in /sys/class/video4linux/video*/name; do
+        [ -r "$f" ] || continue
+        vname=$(cat "$f" 2>/dev/null || true)
+        case "$vname" in
+            msm_vfe*)
+                [ -z "$camss_dev" ] && camss_dev=$(basename "$(dirname "$f")")
+                ;;
+            qcom-venus-encoder)
+                [ -z "$venus_dev" ] && venus_dev=$(basename "$(dirname "$f")")
+                ;;
+        esac
+    done
+
+    for f in /sys/class/video4linux/v4l-subdev*/name; do
+        [ -r "$f" ] || continue
+        vname=$(cat "$f" 2>/dev/null || true)
+        case "$vname" in
+            tc358840*)
+                [ -z "$tc_subdev" ] && tc_subdev=$(basename "$(dirname "$f")")
+                ;;
+        esac
+    done
+
+    if [ -n "$camss_dev" ] && [ -n "$tc_subdev" ]; then
+        log "  [OK]   /dev/$camss_dev + /dev/$tc_subdev (qcom-camss + TC358840 HDMI-IN)"
+    elif [ -n "$camss_dev" ]; then
+        log "  [WARN] TC358840 subdev missing — include bridge-diagnostic.dtsi + CONFIG_VIDEO_TC358840 (README Step 2)"
+        warns=$((warns + 1))
     else
-        log "  [WARN] /dev/video0 missing — include both bridge-diagnostic.dtsi and camss-diagnostic.dtsi (README Step 2)"
+        log "  [WARN] qcom-camss HDMI capture missing — stock Solstice-Pod-Linux lacks qcom-camss/tc358840; build & flash the Step 2 KVM kernel in solstice-pod-onekvm README"
         warns=$((warns + 1))
     fi
 
-    if [ -e /dev/video6 ]; then
-        log "  [OK]   /dev/video6 (qcom-venus hardware H.264)"
+    if [ "$venus_dev" = "video6" ]; then
+        log "  [OK]   /dev/video6 (qcom-venus-encoder hardware H.264)"
+    elif [ -n "$venus_dev" ]; then
+        log "  [WARN] qcom-venus-encoder is at /dev/$venus_dev instead of /dev/video6 (qcom-camss missing; stock Venus also requires patches/kernel-venus-h264-3xx-guard.patch — README Step 2)"
+        warns=$((warns + 1))
     else
-        log "  [WARN] /dev/video6 missing — apply patches/kernel-venus-h264-3xx-guard.patch (ustreamer will fall back to software libx264)"
+        log "  [WARN] qcom-venus-encoder missing — enable CONFIG_VIDEO_QCOM_VENUS + patches/kernel-venus-h264-3xx-guard.patch (ustreamer will fall back to software libx264)"
         warns=$((warns + 1))
     fi
 
-    if mountpoint -q /sys/kernel/config 2>/dev/null || [ -d /sys/kernel/config/usb_gadget ]; then
-        log "  [OK]   /sys/kernel/config (USB gadget configfs)"
+    if [ -r /sys/class/udc/7600000.usb/function ]; then
+        udc_func=$(cat /sys/class/udc/7600000.usb/function 2>/dev/null || true)
+    fi
+    if [ -r /proc/config.gz ]; then
+        kcfg=$(zcat /proc/config.gz 2>/dev/null || true)
+        kcfg_gserial=$(printf '%s\n' "$kcfg" | grep -E '^CONFIG_USB_G_SERIAL=' | tail -n1 | cut -d= -f2 || true)
+        kcfg_hid=$(printf '%s\n' "$kcfg" | grep -E '^CONFIG_USB_CONFIGFS_F_HID=' | tail -n1 | cut -d= -f2 || true)
+        kcfg_ms=$(printf '%s\n' "$kcfg" | grep -E '^CONFIG_USB_CONFIGFS_MASS_STORAGE=' | tail -n1 | cut -d= -f2 || true)
+    fi
+
+    if [ "$udc_func" = "g_serial" ] || [ "$kcfg_gserial" = "y" ]; then
+        log "  [WARN] 7600000.usb is claimed by g_serial (stock kernel) — disable CONFIG_USB_G_SERIAL and enable CONFIG_USB_CONFIGFS_F_HID=y + CONFIG_USB_CONFIGFS_MASS_STORAGE=y (README Step 2; kvmd cannot start USB OTG until the Step 2 KVM kernel is flashed)"
+        warns=$((warns + 1))
+    elif { mountpoint -q /sys/kernel/config 2>/dev/null || [ -d /sys/kernel/config/usb_gadget ]; } \
+         && { [ -z "$kcfg" ] || { { [ "$kcfg_hid" = "y" ] || [ "$kcfg_hid" = "m" ]; } && { [ "$kcfg_ms" = "y" ] || [ "$kcfg_ms" = "m" ]; }; }; }; then
+        log "  [OK]   /sys/kernel/config/usb_gadget + 7600000.usb ready (HID + Mass Storage)"
     else
-        log "  [WARN] /sys/kernel/config missing — enable CONFIG_USB_CONFIGFS=y, CONFIG_USB_CONFIGFS_F_HID=y, CONFIG_USB_CONFIGFS_MASS_STORAGE=y and disable CONFIG_USB_G_SERIAL (README Step 2)"
+        log "  [WARN] USB gadget configfs/f_hid incomplete — disable CONFIG_USB_G_SERIAL and enable CONFIG_USB_CONFIGFS=y, CONFIG_USB_CONFIGFS_F_HID=y, CONFIG_USB_CONFIGFS_MASS_STORAGE=y (README Step 2)"
         warns=$((warns + 1))
     fi
 
     if [ -s /usr/local/share/sp8096-audio-test-edid.bin ]; then
         log "  [OK]   /usr/local/share/sp8096-audio-test-edid.bin (1080p60 EDID)"
     else
-        log "  [WARN] /usr/local/share/sp8096-audio-test-edid.bin missing — generate with Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py"
-        warns=$((warns + 1))
+        log "  [INFO] /usr/local/share/sp8096-audio-test-edid.bin missing — will be installed automatically in Step 4"
     fi
 
     if [ "$warns" -gt 0 ]; then
@@ -190,6 +234,21 @@ install -m 0755 "$REPO_ROOT/scripts/tune-priorities.sh" /opt/solstice-kvm/tune-p
 install -m 0644 "$REPO_ROOT/configs/docker-compose.yml" /opt/solstice-kvm/docker-compose.yml
 install -m 0644 "$REPO_ROOT/systemd/solstice-kvm-hdmi.service" /etc/systemd/system/solstice-kvm-hdmi.service
 
+if [ ! -s /usr/local/share/sp8096-audio-test-edid.bin ]; then
+    mkdir -p /usr/local/share
+    # Anonymous 1080p60 + stereo LPCM test EDID (identical to Solstice-Pod-Linux/hdmi-id-probe/make-audio-test-edid.py)
+    base64 -d <<'EOF' > /usr/local/share/sp8096-audio-test-edid.bin
+AP///////wAN5JaAAAAAAAEkAQOAAAB4Bu6Ro1RMmSYPUFQAAAABAQEBAQEBAQEB
+AQEBAQEBAjqAGHE4LUBYLEUAAAAAAAAeAAAA/ABTUDgwOTYgVEVTVAogAAAA/QAy
+Sx5VEQAKICAgICAgAAAAEAAAAAAAAAAAAAAAAAAAAeoCAxjBQhABIwkHB4MBAABl
+AwwAEADiAEoCOoAYcTgtQFgsRQAAAAAAAB4AAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAkA==
+EOF
+    chmod 0644 /usr/local/share/sp8096-audio-test-edid.bin
+    log "Installed 1080p60 EDID at /usr/local/share/sp8096-audio-test-edid.bin"
+fi
+
 if [ ! -f /opt/solstice-kvm/override.yaml ] || [ "$FORCE_CONFIG" -eq 1 ]; then
     install -m 0644 "$REPO_ROOT/configs/override.yaml" /opt/solstice-kvm/override.yaml
     log "Installed /opt/solstice-kvm/override.yaml"
@@ -198,6 +257,7 @@ else
 fi
 
 log "5/6 Configuring persistent AR8151 MAC and enabling solstice-kvm-hdmi.service..."
+NEW_MAC_PINNED=""
 if [ "$SKIP_MAC" -eq 0 ]; then
     MAC_LINK="/etc/systemd/network/10-sp8096-eth-mac.link"
     if [ ! -f "$MAC_LINK" ]; then
@@ -221,15 +281,26 @@ if [ "$SKIP_MAC" -eq 0 ]; then
 Driver=atl1c
 
 [Link]
+NamePolicy=keep kernel database onboard slot path
 MACAddress=$DETERM_MAC
 EOF
             chmod 0644 "$MAC_LINK"
+            NEW_MAC_PINNED="$DETERM_MAC"
             log "Pinned deterministic AR8151 MAC ($DETERM_MAC) in $MAC_LINK (takes effect on next reboot)"
         else
             log "WARNING: Could not read SoC serial_number or machine-id; skipping MAC pinning."
         fi
     else
-        log "Keeping existing persistent MAC config: $MAC_LINK"
+        if ! grep -q '^NamePolicy=' "$MAC_LINK"; then
+            if grep -q '^\[Link\]' "$MAC_LINK"; then
+                sed -i '/^\[Link\]/a NamePolicy=keep kernel database onboard slot path' "$MAC_LINK"
+            else
+                printf '\n[Link]\nNamePolicy=keep kernel database onboard slot path\n' >> "$MAC_LINK"
+            fi
+            log "Updated $MAC_LINK with NamePolicy while preserving pinned MAC"
+        else
+            log "Keeping existing persistent MAC config: $MAC_LINK"
+        fi
     fi
 fi
 
@@ -262,4 +333,7 @@ log "6/6 Pulling and starting One-KVM container..."
 
 echo ""
 log "Done! Open https://$(hostname -I | awk '{print $1}'):4430 (default user/pass: admin/admin)."
+if [ -n "$NEW_MAC_PINNED" ]; then
+    log "Note: Pinned Ethernet MAC ($NEW_MAC_PINNED) takes effect after reboot — the Pod's DHCP IP may change."
+fi
 log "Remember to change the default SSH ('pod') and One-KVM ('admin') passwords."

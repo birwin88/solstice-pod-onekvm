@@ -15,4 +15,8 @@
 ustreamer-venus
 build/
 work/
+dist/
+.kernel-build/
+__pycache__/
+*.pyc
 .env

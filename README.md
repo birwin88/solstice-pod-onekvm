@@ -40,8 +40,10 @@ https://github.com/user-attachments/assets/5bfc1fb1-a964-4bec-8343-8ba3ac08a19b
 | Path | License | Purpose |
 | --- | --- | --- |
 | `Dockerfile` | MIT | Multi-stage image build: cross-compiles patched `ustreamer-venus` + patches `silentwind0/kvmd:latest` (`kvmd-mouse-coalesce.patch`) |
-| `.github/workflows/build-release.yml` | MIT | GitHub Actions workflow publishing `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`linux/arm64`) |
-| `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (pre-flight checks, packages, `/srv/data` storage, deterministic `AR8151` MAC `.link`, systemd service, `override.yaml`, Docker Compose) |
+| `.github/workflows/build-release.yml` | MIT | GitHub Actions workflow publishing `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`linux/arm64`) plus tagged Pre-releases (`ustreamer-venus`, signed KVM `boot` images, `modules-6.12.22-kvm.tar.gz`, `.config`, and `SHA256SUMS.txt`) |
+| `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (driver-aware pre-flight checks, packages, auto-EDID install, `/srv/data` storage, deterministic `AR8151` MAC `.link`, systemd service, `override.yaml`, Docker Compose) |
+| `scripts/build-kernel.sh` | MIT | Reproducible Linux `6.12.22` KVM kernel + blob-free BusyBox initramfs builder (outputs signed `729 MHz` & `1.25 GHz / 75 °C` boot images, stripped modules, `.config`, `SHA256SUMS.txt`) |
+| `scripts/pack-sp8096-boot.py` | MIT | Packs and signs SP8096 Android v0 boot images with VerifiedBoot v1 (using public AOSP `verity` keys) |
 | `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID (re-asserting HPD on cold-plug when `+5V` is present with `Hotplug enabled: no`), disables `qcom-venus` runtime-PM autosuspend (`power/control=on`), switches CPU governors dynamically (`performance` while HDMI is active, `schedutil` when asleep/idle), debounces HDMI lock (1.5s) only while `ustreamer` is idle, reconfigures `qcom-camss`, and auto-recovers `i2c-qcom-cci` |
 | `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, passes `--exit-on-device-error` for cool idle on HDMI sleep, forwards `SIGUSR2` (`--notify-parent`) to `kvmd`, waits cleanly on `SIGTERM` so live bitrate/GOP sliders never orphan `ustreamer-venus`, and launches capture at the exact locked resolution |
 | `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) and `dwc3` IRQ to CPU core 0 (`nice -10`), and pins video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
@@ -53,6 +55,7 @@ https://github.com/user-attachments/assets/5bfc1fb1-a964-4bec-8343-8ba3ac08a19b
 | `patches/kvmd-mouse-coalesce.patch` | GPL-3.0-or-later | Coalesces consecutive `MouseMoveEvent` items in `kvmd/plugins/hid/otg/device.py` so high-polling-rate mice cannot queue-bloat `/dev/hidg1` |
 | `patches/kernel-venus-h264-3xx-guard.patch` | GPL-2.0-only | Linux 6.12 `venc.c` patch guarding `HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8` away from `HFI_VERSION_3XX` (`MSM8996`) and enabling `idr_period = 1` for periodic IDR+SPS/PPS frames |
 | `patches/dts-usb2-gadget-lpm-disable.patch` | GPL-2.0-only | Adds `snps,usb2-gadget-lpm-disable;` on `usb2_dwc3` (`7600000.usb`) so USB 2.01 LPM `link_state=Sleep` stalls never drop/repeat HID keystrokes |
+| `patches/tc358840-rfc-v2.patch` | GPL-2.0-only | Verbatim upstream 2016 `TC358840` RFC v2 driver by Armin Weiss & Hans Verkuil ([LWN 706370](https://lwn.net/Articles/706370/)), ported to Linux `6.12` by `Solstice-Pod-Linux` during `build-kernel.sh` |
 
 ---
 
@@ -80,17 +83,26 @@ https://github.com/user-attachments/assets/5bfc1fb1-a964-4bec-8343-8ba3ac08a19b
 ### 1. Back Up Stock Partitions (Mandatory!)
 Before flashing anything, back up your Pod's unique factory partitions (`boot`, `recovery`, `persist`, `modem`, `bluetooth`, `aboot`, `abootbak`) using **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)**. **Never** overwrite `persist`, `modem`, or `bluetooth`.
 
-### 2. Build & Flash Mainline Linux `6.12.22` Kernel + Debian 12 Rootfs
-Follow **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Linux)** (including `hdmi-capture/`):
-- Include **both** `dts/bridge-diagnostic.dtsi` and `hdmi-capture/camss-diagnostic.dtsi` in `apq8096-mersive-sp8096.dts` so `qcom-camss` (`/dev/media0`, `/dev/video0`) and `TC358840` (`/dev/v4l-subdev17`) both enumerate at boot.
-- In the kernel `.config`, disable `CONFIG_USB_G_SERIAL` and enable:
-  - `CONFIG_USB_CONFIGFS=y`
-  - `CONFIG_USB_CONFIGFS_F_HID=y`
-  - `CONFIG_USB_CONFIGFS_MASS_STORAGE=y`
-  - `CONFIG_USB_CONFIGFS_ACM=y`
-- Apply `patches/kernel-venus-h264-3xx-guard.patch` (for `qcom-venus` hardware H.264 on `MSM8996`) and `patches/dts-usb2-gadget-lpm-disable.patch` (for `~1 ms` USB HID without LPM `Sleep` stalls) before building the kernel & DTB.
-- *(Note: No manual EDID generation is needed — `install-on-pod.sh` automatically installs the anonymous 1080p60 EDID at `/usr/local/share/sp8096-audio-test-edid.bin`.)*
-- *(Optional, recommended)* Apply `Solstice-Pod-Linux/experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` to your built DTB (`1.25 GHz` + passive thermal cooling), optionally raise `/thermal-zones/cpu{0..3}-thermal/trips/trip-point0` `temperature` to `75000` (`75 °C`) with `fdtput`, sign with `pack-pod-boot.py`, and **always RAM-test via `fastboot boot` first** before flashing to `boot`. (`install-on-pod.sh` automatically disables `sp8096-cpufreq-cap.service` in Step 3 so `1.25 GHz` clocks persist across reboots.)
+### 2. Flash Mainline Linux `6.12.22` KVM Kernel + Debian 12 Rootfs
+First, flash the baseline **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Linux)** Debian 12 rootfs (`pod-linux612-server-rootfs.simg`) via **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)** (or `fastboot flash system`), then replace `boot` with the KVM-enabled kernel (which enables `qcom-camss` + `TC358840`, replaces `g_serial` with USB ConfigFS `F_HID` + `MASS_STORAGE` + `ACM` + `nolpm`, and adds the `qcom-venus` `HFI_VERSION_3XX` guard):
+
+- **Option A (Recommended — Prebuilt KVM Boot Image from GitHub Releases):**
+  1. Download `pod-linux612-kvm-1250mhz-75c-boot-signed.img` (recommended for 60 FPS WebRTC; `1.25 GHz` + `75 °C` cooling) — or `pod-linux612-kvm-729mhz-boot-signed.img` (conservative baseline clocks) — from **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)**.
+  2. Enter `fastboot` on the Pod (`S3`/`VOL-` while powering on) and **always RAM-test via `fastboot boot` first** (the built-in blob-free BusyBox initramfs automatically syncs matching `/lib/modules/6.12.22` onto `system` on first boot):
+     ```bash
+     fastboot boot pod-linux612-kvm-1250mhz-75c-boot-signed.img
+     ```
+  3. Once verified over SSH, reboot back to fastboot and flash permanently:
+     ```bash
+     fastboot flash boot pod-linux612-kvm-1250mhz-75c-boot-signed.img
+     fastboot reboot
+     ```
+- **Option B (Build Kernel Locally from Source):**
+  On an `x86_64` Debian/Ubuntu host (`gcc-aarch64-linux-gnu`, `device-tree-compiler`, `fdtput`, `python3-cryptography`, `cpio`, `xz-utils`), run:
+  ```bash
+  ./scripts/build-kernel.sh --out dist/kernel
+  ```
+  This automatically pulls Linux `6.12.22`, applies all `Solstice-Pod-Linux` + `solstice-pod-onekvm` patches, builds stripped `/lib/modules/6.12.22` + blob-free BusyBox initramfs, and outputs signed `1250mhz-75c` & `729mhz` boot images plus `kernel-6.12.22-kvm.config` and `SHA256SUMS.txt`. (`install-on-pod.sh` also installs `/usr/local/share/sp8096-audio-test-edid.bin` and disables `sp8096-cpufreq-cap.service` automatically in Step 3.)
 
 ### 3. One-Command Pod Install (`scripts/install-on-pod.sh`)
 On the Pod (via SSH), clone this repo and run the idempotent installer:

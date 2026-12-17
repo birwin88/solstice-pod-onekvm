@@ -8,9 +8,14 @@ on:
       - "[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]"
       - "v*"
   workflow_dispatch:
+    inputs:
+      build_kernel:
+        description: "Also build signed SP8096 KVM kernel boot images & modules"
+        type: boolean
+        default: true
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 env:
@@ -60,3 +65,110 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  build-kernel:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.build_kernel != false)
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM64 cross-compile & boot image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            gcc-aarch64-linux-gnu device-tree-compiler \
+            cpio xz-utils python3-cryptography ca-certificates curl git
+
+      - name: Build mainline Linux 6.12.22 KVM boot images & modules
+        run: ./scripts/build-kernel.sh --out dist/kernel
+
+      - name: Upload kernel build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sp8096-kvm-kernel
+          path: dist/kernel/*
+          retention-days: 14
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: [build-and-push, build-kernel]
+    if: startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Download kernel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: sp8096-kvm-kernel
+          path: release-assets
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract ustreamer-venus from tagged GHCR image
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
+          IMAGE="${IMAGE,,}"
+          docker pull --platform linux/arm64 "$IMAGE"
+          cid=$(docker create --platform linux/arm64 "$IMAGE")
+          docker cp "$cid:/usr/local/bin/ustreamer-venus" release-assets/ustreamer-venus
+          docker rm "$cid"
+          chmod 0755 release-assets/ustreamer-venus
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum \
+            pod-linux612-kvm-1250mhz-75c-boot-signed.img \
+            pod-linux612-kvm-729mhz-boot-signed.img \
+            modules-*-kvm.tar.gz \
+            kernel-*-kvm.config \
+            ustreamer-venus > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## Solstice Pod Gen3 (SP8096) One-KVM Pre-Release \`${TAG}\`
+
+          ### Container Image
+          \`\`\`
+          ghcr.io/${{ github.repository }}:${TAG}
+          \`\`\`
+
+          ### Release Assets (100% Open-Source — Zero Proprietary Blobs)
+          - **\`pod-linux612-kvm-1250mhz-75c-boot-signed.img\`** *(Recommended for 60 FPS WebRTC)* — Mainline Linux \`6.12.22\` KVM kernel + \`TC358840\`/\`qcom-camss\` HDMI-IN + \`qcom-venus\` 3XX guard + USB ConfigFS HID/MassStorage (\`nolpm\`) + \`1.25 GHz\` CPU OPP / \`75 °C\` passive cooling DTB. Built-in blob-free BusyBox initramfs automatically syncs matching \`/lib/modules/6.12.22\` on boot.
+          - **\`pod-linux612-kvm-729mhz-boot-signed.img\`** — Same KVM kernel with the conservative \`729.6 MHz\` baseline CPU clock cap.
+          - **\`modules-6.12.22-kvm.tar.gz\`** — Stripped \`/lib/modules/6.12.22\` tarball (auto-synced by the boot image initramfs, also provided standalone).
+          - **\`kernel-6.12.22-kvm.config\`** — Exact kernel \`.config\` used to compile this release (GPLv2).
+          - **\`ustreamer-venus\`** — Prebuilt ARM64 \`ustreamer\` binary with direct Qualcomm Venus V4L2 M2M + ARM64 NEON \`UYVY→NV12\` support (GPLv3).
+          - **\`SHA256SUMS.txt\`** — SHA-256 checksums for all attached files.
+
+          > **Always RAM-test first:** Boot with \`fastboot boot <boot-signed.img>\` and verify SSH/video before flashing permanently with \`fastboot flash boot <boot-signed.img>\`.
+
+          ### Upstream Credits & Licenses
+          - Mainline Linux \`6.12.22\` SP8096 board support, \`qcom-camss\` fixes, and \`TC358840\` RFC port: [Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Linux) (`GPL-2.0-only`)
+          - \`TC358840\` RFC v2 driver: Armin Weiss & Hans Verkuil ([LWN 706370](https://lwn.net/Articles/706370/), `GPL-2.0-only`)
+          - VerifiedBoot v1 boot packing/signing format: [solstice-pod-gen3-androidtv](https://github.com/erikb-lab/solstice-pod-gen3-androidtv)
+          - \`ustreamer\` & \`kvmd\`: [One-KVM](https://github.com/mofeng-git/One-KVM) & [PiKVM](https://github.com/pikvm) (`GPL-3.0-or-later`)
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --prerelease \
+              --title "Solstice Pod One-KVM ${TAG}" \
+              --notes-file release-notes.md \
+              --repo "${{ github.repository }}"
+          fi

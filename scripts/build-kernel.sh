@@ -215,6 +215,8 @@ config VIDEO_TC358840
 	depends on VIDEO_DEV && I2C
 	select MEDIA_CONTROLLER
 	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	select V4L2_ASYNC
 	select REGMAP_I2C
 	select HDMI
 	help
@@ -242,11 +244,37 @@ cp "$SPL_DIR/config/sp8096_mainline_defconfig" "$BUILD_DIR/.config"
     --enable USB_CONFIGFS_MASS_STORAGE \
     --enable USB_CONFIGFS_ACM \
     --enable USB_CONFIGFS_ECM \
+    --enable MEDIA_SUPPORT \
+    --enable MEDIA_SUPPORT_FILTER \
+    --enable MEDIA_CAMERA_SUPPORT \
+    --enable MEDIA_CONTROLLER \
+    --enable VIDEO_V4L2_SUBDEV_API \
+    --enable MEDIA_PLATFORM_DRIVERS \
+    --enable V4L_PLATFORM_DRIVERS \
+    --module I2C_QCOM_CCI \
     --module VIDEO_QCOM_CAMSS \
+    --module VIDEO_QCOM_VENUS \
     --module VIDEO_TC358840 \
     --disable VIDEO_TC358840_CEC
 
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O="$BUILD_DIR" LOCALVERSION="" olddefconfig
+
+for req in \
+    "CONFIG_VIDEO_QCOM_CAMSS=m" \
+    "CONFIG_VIDEO_TC358840=m" \
+    "CONFIG_VIDEO_QCOM_VENUS=m" \
+    "CONFIG_I2C_QCOM_CCI=m" \
+    "CONFIG_V4L2_FWNODE=y" \
+    "CONFIG_V4L2_ASYNC=y" \
+    "CONFIG_USB_CONFIGFS_F_HID=y" \
+    "CONFIG_USB_CONFIGFS_MASS_STORAGE=y" \
+    "# CONFIG_USB_G_SERIAL is not set"
+do
+    if ! grep -Fxq "$req" "$BUILD_DIR/.config"; then
+        echo "ERROR: Missing required config after olddefconfig: $req" >&2
+        exit 1
+    fi
+done
 
 log "4/7 Compiling Image.gz, DTB, and modules..."
 make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O="$BUILD_DIR" LOCALVERSION="" \

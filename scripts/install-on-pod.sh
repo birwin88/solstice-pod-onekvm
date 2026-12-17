@@ -167,6 +167,20 @@ else
     fi
 fi
 
+ensure_srv_data_fstab() {
+    local fstab_line="/dev/disk/by-partlabel/userdata /srv/data ext4 defaults,noatime,nofail,x-systemd.device-timeout=5s 0 0"
+    if grep -Fxq "$fstab_line" /etc/fstab; then
+        return 0
+    fi
+    if grep -qE '^(LABEL=POD_DATA|/dev/disk/by-partlabel/userdata)[[:space:]]+/srv/data[[:space:]]' /etc/fstab; then
+        sed -i -E "s|^(LABEL=POD_DATA\|/dev/disk/by-partlabel/userdata)[[:space:]]+/srv/data[[:space:]].*|$fstab_line|" /etc/fstab
+        systemctl daemon-reload
+    elif ! grep -qE '[[:space:]]/srv/data[[:space:]]' /etc/fstab; then
+        printf '%s\n' "$fstab_line" >> /etc/fstab
+        systemctl daemon-reload
+    fi
+}
+
 if [ "$SKIP_STORAGE" -eq 0 ] && [ -e /dev/disk/by-partlabel/userdata ]; then
     log "2/6 Configuring /srv/data storage on userdata partition..."
     if ! mountpoint -q /srv/data; then
@@ -185,13 +199,7 @@ if [ "$SKIP_STORAGE" -eq 0 ] && [ -e /dev/disk/by-partlabel/userdata ]; then
             log "  Or re-run this installer with --skip-storage."
             exit 1
         fi
-        # Heal any prior broken LABEL=POD_DATA entry in /etc/fstab (e.g. existing unlabeled ext4)
-        if grep -qE '^LABEL=POD_DATA[[:space:]]+/srv/data[[:space:]]' /etc/fstab; then
-            sed -i 's|^LABEL=POD_DATA[[:space:]]\+/srv/data[[:space:]].*|/dev/disk/by-partlabel/userdata /srv/data ext4 defaults,noatime 0 2|' /etc/fstab
-        elif ! grep -qE '[[:space:]]/srv/data[[:space:]]' /etc/fstab; then
-            echo '/dev/disk/by-partlabel/userdata /srv/data ext4 defaults,noatime 0 2' >> /etc/fstab
-        fi
-        systemctl daemon-reload
+        ensure_srv_data_fstab
         if ! mount /srv/data; then
             log "ERROR: Failed to mount $UD_DEV at /srv/data (it may contain encrypted or corrupt old Android userdata)."
             log "  If you do not need the existing data on userdata, format it cleanly with:"
@@ -199,6 +207,8 @@ if [ "$SKIP_STORAGE" -eq 0 ] && [ -e /dev/disk/by-partlabel/userdata ]; then
             log "  Then re-run: sudo $0"
             exit 1
         fi
+    else
+        ensure_srv_data_fstab
     fi
 
     # Migrate /var/lib/docker and /var/lib/containerd onto /srv/data if not already symlinked

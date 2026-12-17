@@ -46,7 +46,10 @@ kvmd:
             max: 45
 
         h264_bitrate:
-            default: 5000
+            default: 12000
+
+        h264_gop:
+            default: 60
 
         cmd:
             - "/usr/local/bin/ustreamer-wrapper.sh"

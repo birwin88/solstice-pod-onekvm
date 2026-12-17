@@ -23,6 +23,20 @@ disable_venus_autosuspend() {
     done
 }
 
+set_cpu_governor() {
+    local gov="$1"
+    local f cur
+    for f in /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor \
+             /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor; do
+        if [ -w "$f" ]; then
+            cur=$(cat "$f" 2>/dev/null || true)
+            if [ "$cur" != "$gov" ]; then
+                echo "$gov" > "$f" 2>/dev/null || true
+            fi
+        fi
+    done
+}
+
 streamer_pids() {
     pgrep -f 'kvmd/streamer: ustreamer|ustreamer-venus' 2>/dev/null || true
 }
@@ -33,6 +47,7 @@ streamer_active() {
 
 stop_streamer() {
     rm -f "$READY_FILE"
+    set_cpu_governor schedutil
     local pids
     pids=$(streamer_pids)
     if [ -n "$pids" ]; then
@@ -96,6 +111,7 @@ configure_pipeline() {
     printf '%sx%s\n' "$w" "$h" > "${READY_FILE}.tmp"
     chmod 0666 "${READY_FILE}.tmp"
     mv -f "${READY_FILE}.tmp" "$READY_FILE"
+    set_cpu_governor performance
     log "Pipeline active: ${w}x${h} UYVY on $VIDEO_DEV (ready file published)"
 }
 
@@ -109,6 +125,7 @@ FAIL_COUNT=0
 while true; do
     # While ready file is present AND ustreamer is actively running, DO NOT touch I2C!
     if [ -s "$READY_FILE" ] && streamer_active; then
+        set_cpu_governor performance
         /opt/solstice-kvm/tune-priorities.sh
         sleep 2
         continue
@@ -126,6 +143,7 @@ while true; do
         fi
         log "ustreamer not running — re-checking HDMI signal lock"
         rm -f "$READY_FILE"
+        set_cpu_governor schedutil
     fi
 
     # Safety guard: never probe TC358840 over I2C or reset media-ctl while streamer is running
@@ -138,6 +156,7 @@ while true; do
     SUBDEV=$(find_subdev)
     if [ -z "$SUBDEV" ] || [ ! -e "$SUBDEV" ]; then
         log "Waiting for TC358840 subdev..."
+        set_cpu_governor schedutil
         /opt/solstice-kvm/tune-priorities.sh
         sleep 2
         continue
@@ -166,6 +185,7 @@ while true; do
         fi
     else
         FAIL_COUNT=$((FAIL_COUNT + 1))
+        set_cpu_governor schedutil
         if [ $EDID_LOADED -eq 0 ] || [ $((FAIL_COUNT % 5)) -eq 1 ]; then
             STATUS=$(v4l2-ctl -d "$SUBDEV" --log-status 2>&1 || true)
             if printf '%s\n' "$STATUS" | grep -q "Chip ID: 0x00"; then

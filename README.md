@@ -21,7 +21,7 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 | **Front HDMI-IN (`TC358840` → `qcom-camss`)** | Verified | `1920×1080p60` UYVY capture with automatic EDID loading (`SP8096` 1080p60 EDID) |
 | **Hotplug & Resolution Auto-Config** | Verified | `solstice-kvm-hdmi.service` + signal-gated `ustreamer-wrapper.sh` prevent `qcom-camss`/CCI I²C lockups on cable unplug/replug and auto-heal CCI if needed |
 | **Front USB-C OTG (`7600000.usb`)** | Verified | High-Speed USB 2.0 (`bcdUSB=0x0200` via `snps,usb2-gadget-lpm-disable;`) Keyboard (`hid.usb0`) + Absolute Mouse (`hid.usb1`) + Virtual ISO Mass Storage (`mass_storage.usb0`) with `link_state=On` and `~1 ms` HID latency |
-| **Video Streaming (Direct H.264 / WebRTC / MJPEG)** | Verified | Patched `mofeng-git/ustreamer` using direct V4L2 M2M Qualcomm **Venus** hardware H.264 (`/dev/video6`) + ARM64 NEON `UYVY→NV12` (`~57 FPS` live @ `1080p`, `5000 kbps`, ~41% of 1 core, `65–68 °C`), with automatic NEON `libx264` fallback |
+| **Video Streaming (Direct H.264 / WebRTC / MJPEG)** | Verified | Patched `mofeng-git/ustreamer` using direct V4L2 M2M Qualcomm **Venus** hardware H.264 (`/dev/video6`) + ARM64 NEON `UYVY→NV12` (`59–60 FPS` live @ `1080p`, `12000 kbps`, `GOP 60`, `~60 °C` with dynamic `performance`/`schedutil` governor switching), with automatic NEON `libx264` fallback |
 | **Low-Latency Mouse/Keyboard** | Verified | `tune-priorities.sh` dedicates CPU core 0 (`nice -10`) + `dwc3` USB IRQ to `kvmd/main`, `kvmd/hid-mouse`, and `kvmd/hid-keyboard` while fencing video encoding to cores 1–3 (`nice 5`/`10`), paired with `MouseMoveEvent` coalescing and `snps,usb2-gadget-lpm-disable;` |
 | **1.25 GHz Kryo CPU OPP + 75 °C Thermal Guard** | Verified | Uses `Solstice-Pod-Linux`'s `experimental/cpu-opp-thermal/build-cpu-trial-dtb.py` (`1,228.8 / 1,248.0 MHz`) with `cpu0`–`cpu3` passive thermal trip tuned to `75 °C` (`75000`) so encoder cores don't prematurely throttle |
 
@@ -34,13 +34,13 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 | `Dockerfile` | MIT | Multi-stage image build: cross-compiles patched `ustreamer-venus` + patches `silentwind0/kvmd:latest` (`kvmd-mouse-coalesce.patch`) |
 | `.github/workflows/build-release.yml` | MIT | GitHub Actions workflow publishing `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`linux/arm64`) |
 | `scripts/install-on-pod.sh` | MIT | Idempotent one-command Pod installer (pre-flight checks, packages, `/srv/data` storage, deterministic `AR8151` MAC `.link`, systemd service, `override.yaml`, Docker Compose) |
-| `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID, disables `qcom-venus` runtime-PM autosuspend (`power/control=on`), debounces HDMI lock (1.5s) only while `ustreamer` is idle, reconfigures `qcom-camss`, and auto-recovers `i2c-qcom-cci` |
-| `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, passes `--exit-on-device-error` for cool idle on HDMI sleep, and launches `ustreamer-venus` at the exact locked resolution |
+| `scripts/hdmi-watch.sh` | MIT | Systemd daemon that manages `TC358840` EDID, disables `qcom-venus` runtime-PM autosuspend (`power/control=on`), switches CPU governors dynamically (`performance` while HDMI is active, `schedutil` when asleep/idle), debounces HDMI lock (1.5s) only while `ustreamer` is idle, reconfigures `qcom-camss`, and auto-recovers `i2c-qcom-cci` |
+| `scripts/ustreamer-wrapper.sh` | MIT | Signal-gated wrapper inside `One-KVM` that waits quietly until HDMI locks (preventing `VIDIOC_STREAMON` loops on unplug), drops `--persistent`, passes `--exit-on-device-error` for cool idle on HDMI sleep, forwards `SIGUSR2` (`--notify-parent`) to `kvmd`, waits cleanly on `SIGTERM` so live bitrate/GOP sliders never orphan `ustreamer-venus`, and launches capture at the exact locked resolution |
 | `scripts/tune-priorities.sh` | MIT | Pins USB HID processes (`kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`) and `dwc3` IRQ to CPU core 0 (`nice -10`), and pins video processes (`ustreamer-venus`, `kvmd-media`) to cores 1–3 (`nice 10`/`5`) |
 | `scripts/build-ustreamer.sh` | MIT | Optional local Docker cross-compile script for ARM64 Debian 12 `ustreamer` (if building outside CI) |
 | `systemd/solstice-kvm-hdmi.service` | MIT | Systemd unit for `hdmi-watch.sh` |
 | `configs/docker-compose.yml` | MIT | `One-KVM` (`ghcr.io/birwin88/solstice-pod-onekvm:latest`) Docker Compose configuration |
-| `configs/override.yaml` | MIT | `One-KVM` configuration tuned for SP8096's 6-endpoint USB OTG controller and `FFMPEG-VIDEO` `--h264-hwenc=v4l2m2m` (`45 FPS` target, `--workers=3`) |
+| `configs/override.yaml` | MIT | `One-KVM` configuration tuned for SP8096's 6-endpoint USB OTG controller and `FFMPEG-VIDEO` `--h264-hwenc=v4l2m2m` (`45 FPS` target, `12000 kbps` default bitrate, `GOP 60`, `--workers=3`) |
 | `patches/ustreamer-uyvy-v4l2m2m.patch` | GPL-3.0-or-later | Adds direct V4L2 M2M Qualcomm Venus H.264 encoding (`NV12` 32-row aligned, `S_SELECTION` crop, inline SPS/PPS + `FORCE_KEY_FRAME`, lazy-open `/dev/video6`, strict LIFO teardown before `qcom-camss` close), ARM64 NEON `UYVY→NV12` / `YUYV→NV12` conversion, and `sched_getaffinity()` `libx264` fallback to `mofeng-git/ustreamer` |
 | `patches/kvmd-mouse-coalesce.patch` | GPL-3.0-or-later | Coalesces consecutive `MouseMoveEvent` items in `kvmd/plugins/hid/otg/device.py` so high-polling-rate mice cannot queue-bloat `/dev/hidg1` |
 | `patches/kernel-venus-h264-3xx-guard.patch` | GPL-2.0-only | Linux 6.12 `venc.c` patch guarding `HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8` away from `HFI_VERSION_3XX` (`MSM8996`) and enabling `idr_period = 1` for periodic IDR+SPS/PPS frames |
@@ -62,6 +62,8 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
    Without `snps,usb2-gadget-lpm-disable;`, mainline `dwc3` enables USB 2.01 LPM (`bcdUSB=0x0201`), causing `7600000.usb` to drop into `link_state=Sleep` after milliseconds of idle and stall HID writes for up to ~1 second (dropping keystrokes and causing stuck repeats). Applying `patches/dts-usb2-gadget-lpm-disable.patch` forces `bcdUSB=0x0200` with `link_state=On` and consistent `~1 ms` keyboard/mouse latency.
 6. **Preventing `qcom-venus` Runtime PM Teardown Lockups (`c00000.video-codec*`):**
    On `APQ8096`, Venus defaults to `power/control = auto` with `autosuspend_delay_ms = 2000`. If `ustreamer-venus` sits idle for >2s (e.g., 0 viewers or HDMI sleep), Venus autosuspends and calling `VIDIOC_STREAMOFF(OUTPUT)` on `/dev/video6` during teardown hard-locks the SoC. Combining `disable_venus_autosuspend` (`power/control=on` in `scripts/hdmi-watch.sh`), lazy `/dev/video6` opening on first encoded frame, strict LIFO teardown (`qcom-venus` before `qcom-camss`), and `--exit-on-device-error` keeps sleep/wake cycles crash-free and cool (`~54 °C` idle).
+7. **Dynamic CPU Governor & Live Bitrate/GOP Sliders:**
+   Because Venus encodes off-CPU (`poll()` waits), Linux `schedutil` downclocks Kryo cores as low as `~403 MHz` mid-stream, causing `26–60 FPS` sawtooth dips. `scripts/hdmi-watch.sh` automatically switches `cpu0`/`cpu2` to `performance` while HDMI is locked (flat `59–60 FPS` @ `~60 °C`) and back to `schedutil` on sleep/unplug (`~48–55 °C` idle). Meanwhile, `scripts/ustreamer-wrapper.sh` traps and forwards `SIGUSR2` (`--notify-parent`) to `kvmd/main` and waits for clean LIFO `SIGTERM` teardown without clearing `.hdmi-ready`, preventing orphaned `ustreamer-venus` processes when adjusting bitrate/GOP sliders in the UI.
 
 ---
 
@@ -92,7 +94,7 @@ sudo ./scripts/install-on-pod.sh
 ```
 This automatically runs pre-flight kernel/device checks (`/dev/video0`, `/dev/video6`, `configfs`, EDID), installs host packages (`v4l-utils`, `i2c-tools`, Docker Engine + Compose if not already installed), formats/mounts `userdata` → `/srv/data` (if unformatted), migrates Docker/containerd storage, disables `sp8096-cpufreq-cap.service`, installs `hdmi-watch.sh` + `tune-priorities.sh` + `solstice-kvm-hdmi.service`, pins a deterministic `AR8151` Ethernet MAC in `/etc/systemd/network/10-sp8096-eth-mac.link` (pass `--skip-mac` to skip), and pulls & starts the prebuilt **`ghcr.io/birwin88/solstice-pod-onekvm:latest`** image (with `ustreamer-venus` and `kvmd-mouse-coalesce.patch` baked in).
 
-> **Releases & Pinned Tags:** Prebuilt `ustreamer-venus` binaries (`+ SHA256SUMS.txt`) are attached to **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** using `YYYYMMDD-HHMM` (CST) tags, and each release publishes a matching GHCR tag (e.g., `ghcr.io/birwin88/solstice-pod-onekvm:20261211-0940`) if you prefer pinning a specific build instead of `:latest`.
+> **Releases & Pinned Tags:** Prebuilt `ustreamer-venus` binaries (`+ SHA256SUMS.txt`) are attached to **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** using `YYYYMMDD-HHMM` (CST) tags, and each release publishes a matching GHCR tag (e.g., `ghcr.io/birwin88/solstice-pod-onekvm:20261216-2104`) if you prefer pinning a specific build instead of `:latest`.
 
 *(Re-run with `sudo ./scripts/install-on-pod.sh --force-config` if you want to overwrite an existing `/opt/solstice-kvm/override.yaml`.)*
 
@@ -105,7 +107,7 @@ This clones `mofeng-git/ustreamer`, applies `patches/ustreamer-uyvy-v4l2m2m.patc
 
 ### 5. Connect & Secure
 1. Plug the target PC's HDMI output into the Pod's **front `HDMI-IN`** port (use a quality HDMI cable with intact DDC pins). Connect the Pod's **front USB-C** port to a **USB-A port** on the target PC using a **USB-C → USB-A cable with an inline USB-A Power Blocker (Data Only)** — avoid direct `USB-C ↔ USB-C` connections into laptops or unisolated hubs to prevent 5V VBUS backfeed conflicts.
-2. Open **`https://<pod-ip>:4430`** (default One-KVM login: `admin` / `admin`), switch **System → Video** to **`Direct H.264`**, and set **System → Mouse → Mouse rate** to `25–50 ms` if using a high-polling mouse.
+2. Open **`https://<pod-ip>:4430`** (default One-KVM login: `admin` / `admin`), switch **System → Video** to **`WebRTC H.264`** (recommended for smoothest 60 FPS frame pacing, or **`Direct H.264`**), tune the live H.264 bitrate (`12000 kbps` default, up to `20000`) and GOP (`60`) sliders if desired, and set **System → Mouse → Mouse rate** to `25–50 ms` if using a high-polling mouse.
 3. **Change the default SSH (`pod`) and One-KVM (`admin`) passwords immediately.**
 
 ---
@@ -113,7 +115,7 @@ This clones `mofeng-git/ustreamer`, applies `patches/ustreamer-uyvy-v4l2m2m.patc
 ## Known Hardware Caveats
 
 - **Qualcomm Venus Hardware H.264 (`qcom-venus` `/dev/video6`):**
-  Mainline Linux `6.12.22` requires `patches/kernel-venus-h264-3xx-guard.patch` (`HFI_VERSION_3XX` guard + `idr_period = 1`), and FFmpeg's `h264_v4l2m2m` wrapper defaults to `HEADER_MODE=SEPARATE` and crashes on Venus's `1088` macroblock-aligned height. `patches/ustreamer-uyvy-v4l2m2m.patch` bypasses FFmpeg's `v4l2_m2m` wrapper with a direct V4L2 M2M path + ARM64 NEON `UYVY→NV12` (`~57 FPS` live @ `1080p`, `~41%` of one core, `65–68 °C`). If your kernel lacks `kernel-venus-h264-3xx-guard.patch`, `ustreamer` automatically falls back to ARMv8 NEON `libx264` (or set `--h264-hwenc=disabled` in `configs/override.yaml`).
+  Mainline Linux `6.12.22` requires `patches/kernel-venus-h264-3xx-guard.patch` (`HFI_VERSION_3XX` guard + `idr_period = 1`), and FFmpeg's `h264_v4l2m2m` wrapper defaults to `HEADER_MODE=SEPARATE` and crashes on Venus's `1088` macroblock-aligned height. `patches/ustreamer-uyvy-v4l2m2m.patch` bypasses FFmpeg's `v4l2_m2m` wrapper with a direct V4L2 M2M path + ARM64 NEON `UYVY→NV12` (`59–60 FPS` live @ `1080p`, `12000 kbps`, `~60 °C`). If your kernel lacks `kernel-venus-h264-3xx-guard.patch`, `ustreamer` automatically falls back to ARMv8 NEON `libx264` (or set `--h264-hwenc=disabled` in `configs/override.yaml`).
 - **No HDCP:** `TC358840` captures unencrypted HDMI sources only (PCs, servers, BIOS/UEFI, consoles with HDCP off).
 
 ---

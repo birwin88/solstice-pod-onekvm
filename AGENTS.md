@@ -11,11 +11,11 @@ Instructions for AI coding agents assisting with building, deploying, debugging,
 | `Dockerfile` | Multi-stage ARM64 build: cross-compiles `mofeng-git/ustreamer` + `patches/ustreamer-uyvy-v4l2m2m.patch` and applies `patches/kvmd-mouse-coalesce.patch` onto `silentwind0/kvmd:latest` |
 | `.github/workflows/build-release.yml` | Builds and pushes `ghcr.io/birwin88/solstice-pod-onekvm` (`latest`, `YYYYMMDD-HHMM`, `sha-<short>`) on `main` / tag pushes |
 | `scripts/install-on-pod.sh` | Idempotent on-Pod installer (packages, Docker CE, `userdata` -> `/srv/data`, `sp8096-cpufreq-cap` disable, host scripts/unit, Compose pull & start) |
-| `scripts/hdmi-watch.sh` | Host watcher (`systemd`): loads TC358840 EDID, locks `qcom-camss` pipeline, writes `/run/solstice-kvm/.hdmi-ready`, runs `tune-priorities.sh`, auto-recovers `i2c-qcom-cci` |
-| `scripts/ustreamer-wrapper.sh` | Wrapper inside `kvmd` that waits for `.hdmi-ready`, drops `--persistent`, pins `ustreamer-venus` to cores `1–3` (`nice -n 10`), clears `.hdmi-ready` on exit |
+| `scripts/hdmi-watch.sh` | Host watcher (`systemd`): loads TC358840 EDID, disables Venus runtime-PM autosuspend, switches CPU governors dynamically (`performance` on active HDMI, `schedutil` on sleep/idle), locks `qcom-camss` pipeline, writes `/run/solstice-kvm/.hdmi-ready`, runs `tune-priorities.sh`, auto-recovers `i2c-qcom-cci` |
+| `scripts/ustreamer-wrapper.sh` | Wrapper inside `kvmd` that waits for `.hdmi-ready`, drops `--persistent`, forwards `SIGUSR2` (`--notify-parent`) to `kvmd`, waits cleanly on `SIGTERM` so UI sliders never orphan `ustreamer-venus`, pins `ustreamer-venus` to cores `1–3` (`nice -n 10`), clears `.hdmi-ready` only on unexpected exit |
 | `scripts/tune-priorities.sh` | Pins `kvmd/main`, `kvmd/hid-mouse`, `kvmd/hid-keyboard`, and `dwc3` IRQ to CPU 0 (`nice -10`) and fences `kvmd-media` / `ustreamer-venus` to cores `1–3` |
 | `configs/docker-compose.yml` | Compose stack for `ghcr.io/birwin88/solstice-pod-onekvm:latest` (`privileged`, `network_mode: host`, `/run/solstice-kvm`, `/opt/solstice-kvm/override.yaml`) |
-| `configs/override.yaml` | SP8096 One-KVM config (`otg.devices.hid.mouse_alt.start: false`, `desired_fps: 45`, `--h264-hwenc=v4l2m2m`, `select_timeout: 0.5`) |
+| `configs/override.yaml` | SP8096 One-KVM config (`otg.devices.hid.mouse_alt.start: false`, `desired_fps: 45`, `h264_bitrate: 12000`, `h264_gop: 60`, `--h264-hwenc=v4l2m2m`, `select_timeout: 0.5`) |
 | `patches/ustreamer-uyvy-v4l2m2m.patch` | Direct V4L2 M2M Qualcomm Venus H.264 (`/dev/video6`) + ARM64 NEON `UYVY->NV12` / `YUYV->NV12` + affinity-aware `libx264` fallback |
 | `patches/kvmd-mouse-coalesce.patch` | Coalesces consecutive `MouseMoveEvent`s in `/kvmd/plugins/hid/otg/device.py` |
 | `patches/kernel-venus-h264-3xx-guard.patch` | Guards `HFI_PROPERTY_PARAM_VENC_H264_TRANSFORM_8X8` away from `MSM8996` (`HFI_VERSION_3XX`) and sets `idrp.idr_period = 1` in `venc.c` |

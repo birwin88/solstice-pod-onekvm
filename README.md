@@ -13,6 +13,14 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Inforce `MER-6641`, Qua
 
 ---
 
+## Live Demo (1080p60 WebRTC H.264)
+
+*Live capture over PoE+ Gigabit Ethernet using Qualcomm Venus hardware H.264 (`1920×1080 @ 60 fps`):*
+
+https://github.com/user-attachments/assets/5bfc1fb1-a964-4bec-8343-8ba3ac08a19b
+
+---
+
 ## Features & Verified Status
 
 | Capability | Status | Notes |

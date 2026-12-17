@@ -213,6 +213,25 @@ EOF
     fi
 fi
 
+cat > /etc/sysctl.d/99-solstice-kvm-udp.conf <<'EOF'
+# Larger UDP socket buffers for 12-20 Mbps 1080p60 WebRTC (Janus) IDR bursts
+net.core.rmem_default = 4194304
+net.core.rmem_max = 4194304
+net.core.wmem_default = 4194304
+net.core.wmem_max = 4194304
+EOF
+chmod 0644 /etc/sysctl.d/99-solstice-kvm-udp.conf
+if [ -x /lib/systemd/systemd-sysctl ]; then
+    /lib/systemd/systemd-sysctl /etc/sysctl.d/99-solstice-kvm-udp.conf || true
+elif [ -x /usr/lib/systemd/systemd-sysctl ]; then
+    /usr/lib/systemd/systemd-sysctl /etc/sysctl.d/99-solstice-kvm-udp.conf || true
+fi
+for k in rmem_default rmem_max wmem_default wmem_max; do
+    if [ -w "/proc/sys/net/core/$k" ] && [ "$(cat "/proc/sys/net/core/$k")" != "4194304" ]; then
+        echo 4194304 > "/proc/sys/net/core/$k" 2>/dev/null || true
+    fi
+done
+
 systemctl daemon-reload
 systemctl enable --now solstice-kvm-hdmi.service
 systemctl restart solstice-kvm-hdmi.service

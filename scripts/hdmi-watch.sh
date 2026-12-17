@@ -14,12 +14,21 @@ log() {
 disable_venus_autosuspend() {
     # Prevent qcom-venus (c00000.video-codec*) from runtime-PM autosuspending after 2s idle,
     # which locks up APQ8096 when VIDIOC_STREAMOFF runs during ustreamer teardown.
-    local d
-    for d in /sys/bus/platform/devices/*venus* /sys/bus/platform/devices/*video-codec* \
-             /sys/class/video4linux/video6/device /sys/class/video4linux/video6/device/..; do
+    local d v
+    for d in /sys/bus/platform/devices/*venus* /sys/bus/platform/devices/*video-codec*; do
         if [ -e "$d/power/control" ]; then
             echo on > "$d/power/control" 2>/dev/null || true
         fi
+    done
+    for v in /sys/class/video4linux/video*; do
+        [ -r "$v/name" ] || continue
+        case "$(cat "$v/name" 2>/dev/null || true)" in
+            qcom-venus*)
+                for d in "$v/device" "$v/device/.."; do
+                    [ -e "$d/power/control" ] && echo on > "$d/power/control" 2>/dev/null || true
+                done
+                ;;
+        esac
     done
 }
 

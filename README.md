@@ -87,14 +87,14 @@ Before flashing anything, back up your Pod's unique factory partitions (`boot`, 
 First, flash the baseline **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Linux)** Debian 12 rootfs (`pod-linux612-server-rootfs.simg`) via **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)** (or `fastboot flash system`), then replace `boot` with the KVM-enabled kernel (which enables `qcom-camss` + `TC358840`, replaces `g_serial` with USB ConfigFS `F_HID` + `MASS_STORAGE` + `ACM` + `nolpm`, and adds the `qcom-venus` `HFI_VERSION_3XX` guard):
 
 - **Option A (Recommended — Prebuilt KVM Boot Image from GitHub Releases):**
-  1. Download `pod-linux612-kvm-1250mhz-75c-boot-signed.img` (recommended for 60 FPS WebRTC; `1.25 GHz` + `75 °C` cooling) — or `pod-linux612-kvm-729mhz-boot-signed.img` (conservative baseline clocks) — from **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)**.
+  1. Download either **`pod-linux612-kvm-729mhz-boot-signed.img`** (universal safe baseline, verified across all SP8096 silicon bins) or **`pod-linux612-kvm-1250mhz-75c-boot-signed.img`** (optional `1.25 GHz` + `75 °C` boost for 60 FPS WebRTC — silicon-dependent at fixed `980 mV`, so test via `fastboot boot` first!) from **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)**.
   2. Enter `fastboot` on the Pod (`S3`/`VOL-` while powering on) and **always RAM-test via `fastboot boot` first** (the built-in blob-free BusyBox initramfs automatically syncs matching `/lib/modules/6.12.22` onto `system` on first boot):
      ```bash
-     fastboot boot pod-linux612-kvm-1250mhz-75c-boot-signed.img
+     fastboot boot pod-linux612-kvm-729mhz-boot-signed.img
      ```
   3. Once verified over SSH, reboot back to fastboot and flash permanently:
      ```bash
-     fastboot flash boot pod-linux612-kvm-1250mhz-75c-boot-signed.img
+     fastboot flash boot pod-linux612-kvm-729mhz-boot-signed.img
      fastboot reboot
      ```
 - **Option B (Build Kernel Locally from Source):**

@@ -287,7 +287,7 @@ KVER="$(cat "$BUILD_DIR/include/config/kernel.release")"
 rm -f "${MOD_ROOT}/lib/modules/${KVER}/build" "${MOD_ROOT}/lib/modules/${KVER}/source"
 
 MODULES_TGZ="${OUT_DIR}/modules-${KVER}-kvm.tar.gz"
-tar -C "${MOD_ROOT}/lib/modules" -czf "$MODULES_TGZ" "$KVER"
+tar -C "${MOD_ROOT}/lib/modules" --owner=0 --group=0 -czf "$MODULES_TGZ" "$KVER"
 log "Created stripped modules tarball: $MODULES_TGZ ($(du -h "$MODULES_TGZ" | cut -f1))"
 
 log "5/7 Building blob-free BusyBox initramfs with auto-module-sync..."

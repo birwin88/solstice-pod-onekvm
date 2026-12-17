@@ -97,10 +97,10 @@ preflight_checks() {
         warns=$((warns + 1))
     fi
 
-    if [ "$venus_dev" = "video6" ]; then
-        log "  [OK]   /dev/video6 (qcom-venus-encoder hardware H.264)"
+    if [ -n "$venus_dev" ] && [ -n "$camss_dev" ]; then
+        log "  [OK]   /dev/$venus_dev (qcom-venus-encoder hardware H.264)"
     elif [ -n "$venus_dev" ]; then
-        log "  [WARN] qcom-venus-encoder is at /dev/$venus_dev instead of /dev/video6 (qcom-camss missing; stock Venus also requires patches/kernel-venus-h264-3xx-guard.patch — README Step 2)"
+        log "  [WARN] qcom-venus-encoder is at /dev/$venus_dev, but qcom-camss is missing (stock kernel also lacks patches/kernel-venus-h264-3xx-guard.patch — README Step 2)"
         warns=$((warns + 1))
     else
         log "  [WARN] qcom-venus-encoder missing — enable CONFIG_VIDEO_QCOM_VENUS + patches/kernel-venus-h264-3xx-guard.patch (ustreamer will fall back to software libx264)"
@@ -375,6 +375,11 @@ systemctl restart solstice-kvm-hdmi.service
 
 log "6/6 Pulling and starting One-KVM container..."
 "${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml pull
+KVMD_DATA_SRC="$(docker inspect kvmd --format '{{range .Mounts}}{{if eq .Destination "/etc/kvmd"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)"
+if [ -n "$KVMD_DATA_SRC" ] && [ ! -f "$KVMD_DATA_SRC/.init_flag" ]; then
+    log "Resetting incomplete kvmd-data volume before container start..."
+    "${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml down -v || true
+fi
 "${COMPOSE_CMD[@]}" -f /opt/solstice-kvm/docker-compose.yml up -d
 
 echo ""

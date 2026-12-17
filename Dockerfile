@@ -43,6 +43,8 @@ COPY patches/kvmd-mouse-coalesce.patch /tmp/kvmd-mouse-coalesce.patch
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends patch \
     && patch -d / -p1 -i /tmp/kvmd-mouse-coalesce.patch \
+    && python -c 'import re; p="/kvmd/init.sh"; s=open(p).read(); old="mv /etc/kvmd_backup/* /etc/kvmd/"; new="{ for _i in /etc/kvmd_backup/*; do _b=$(basename \"$_i\"); mountpoint -q \"/etc/kvmd/$_b\" && continue; rm -rf \"/etc/kvmd/$_b\" && cp -a \"$_i\" \"/etc/kvmd/$_b\"; done; }"; assert old in s; s=s.replace(old, new, 1); s,n=re.subn(r"sed -i [^\n]*?/etc/kvmd/override\.yaml", lambda m: "{ mountpoint -q /etc/kvmd/override.yaml || " + m.group(0) + "; }", s); assert n >= 1; open(p,"w").write(s)' \
+    && bash -n /kvmd/init.sh \
     && rm -f /tmp/kvmd-mouse-coalesce.patch \
     && rm -rf /var/lib/apt/lists/*
 

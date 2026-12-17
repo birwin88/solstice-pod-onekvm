@@ -147,8 +147,8 @@ jobs:
           \`\`\`
 
           ### Release Assets (100% Open-Source — Zero Proprietary Blobs)
-          - **\`pod-linux612-kvm-1250mhz-75c-boot-signed.img\`** *(Recommended for 60 FPS WebRTC)* — Mainline Linux \`6.12.22\` KVM kernel + \`TC358840\`/\`qcom-camss\` HDMI-IN + \`qcom-venus\` 3XX guard + USB ConfigFS HID/MassStorage (\`nolpm\`) + \`1.25 GHz\` CPU OPP / \`75 °C\` passive cooling DTB. Built-in blob-free BusyBox initramfs automatically syncs matching \`/lib/modules/6.12.22\` on boot.
-          - **\`pod-linux612-kvm-729mhz-boot-signed.img\`** — Same KVM kernel with the conservative \`729.6 MHz\` baseline CPU clock cap.
+          - **\`pod-linux612-kvm-729mhz-boot-signed.img\`** *(Universal Safe Baseline)* — Mainline Linux \`6.12.22\` KVM kernel + \`TC358840\`/\`qcom-camss\` HDMI-IN + \`qcom-venus\` 3XX guard + USB ConfigFS HID/MassStorage (\`nolpm\`) at the conservative \`729.6 MHz\` baseline clock cap. Built-in blob-free BusyBox initramfs automatically syncs matching \`/lib/modules/6.12.22\` on boot.
+          - **\`pod-linux612-kvm-1250mhz-75c-boot-signed.img\`** *(Optional 60 FPS Boost)* — Same KVM kernel with the \`1.25 GHz\` CPU OPP / \`75 °C\` passive cooling DTB (recommended for 60 FPS WebRTC, silicon-dependent at fixed \`980 mV\` — always RAM-test via \`fastboot boot\` first).
           - **\`modules-6.12.22-kvm.tar.gz\`** — Stripped \`/lib/modules/6.12.22\` tarball (auto-synced by the boot image initramfs, also provided standalone).
           - **\`kernel-6.12.22-kvm.config\`** — Exact kernel \`.config\` used to compile this release (GPLv2).
           - **\`ustreamer-venus\`** — Prebuilt ARM64 \`ustreamer\` binary with direct Qualcomm Venus V4L2 M2M + ARM64 NEON \`UYVY→NV12\` support (GPLv3).

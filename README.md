@@ -7,6 +7,7 @@ Turn a retired **Mersive Solstice Pod Gen3** (`SP8096` / Snapdragon 820, PoE+ Gi
 > - **Experimental / WIP:** Expect rough edges and active churn; the optional `1.25 GHz` clock image is silicon-dependent and can lock up some Pods.
 > - **Back up before flashing:** Always take a full factory backup with **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)** first, and **never** overwrite `persist`, `modem`, `bluetooth`, `aboot`, or `abootbak`.
 > - **RAM-test before flashing `boot`:** Always test a kernel with `fastboot boot` before running `fastboot flash boot`.
+> - **Avoid stacking multiple units on top of one another:**  The cases act as the heat sink and will cause temperature spikes and performance impacts.  
 
 > **100% Open Source — Zero Proprietary Blobs:** Contains only configs, scripts, docs, and source patches — no Qualcomm/Mersive firmware blobs, partition dumps, or signing keys.
 
@@ -34,7 +35,7 @@ Use **[Pod-Patcher](https://github.com/NotADevIAmaMeatPopsicle/Pod-Patcher)** to
 
 ### 2. Flash Linux + KVM Boot Image
 1. Flash the stock **[Solstice-Pod-Linux](https://github.com/NotADevIAmaMeatPopsicle/Solstice-Pod-Linux)** Debian 12 server rootfs (`pod-linux612-server-rootfs.simg`) via Pod-Patcher (or `fastboot flash system`).
-2. Download **`pod-linux612-kvm-729mhz-boot-signed.img`** from **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** *(recommended universal image; an optional `pod-linux612-kvm-1250mhz-75c-boot-signed.img` build is available, though `1.25 GHz` is silicon-dependent)*.
+2. Download **`pod-linux612-kvm-729mhz-boot-signed.img`** from **[GitHub Releases](https://github.com/birwin88/solstice-pod-onekvm/releases)** *(recommended universal image; an optional `pod-linux612-kvm-1250mhz-75c-boot-signed.img` build is available, though `1.25 GHz` is silicon-dependent)*.  
 3. Boot into `fastboot` (`S3`/`VOL-` while powering on) and **RAM-test first** (its built-in BusyBox initramfs automatically syncs matching kernel modules on boot):
    ```bash
    fastboot boot pod-linux612-kvm-729mhz-boot-signed.img
